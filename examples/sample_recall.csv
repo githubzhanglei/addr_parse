@@ -1,0 +1,9 @@
+name,system,seed,hits,total
+01,D,1,2,2
+01,D,2,2,2
+01,C_lookup,1,1,2
+01,C_lookup,2,1,2
+02,D,1,0,1
+02,D,2,1,1
+02,C_lookup,1,1,1
+02,C_lookup,2,1,1

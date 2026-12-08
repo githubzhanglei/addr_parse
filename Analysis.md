@@ -1,0 +1,243 @@
+# Recomputing the paired comparisons
+
+Use Python 3.11 and the packages in requirements.txt. All commands run from
+the root of the extracted archive. Only the example files are distributable
+test inputs. The study used restricted texts, annotations and predictions.
+
+## Try the calculation
+
+```sh
+python tests/test_paired.py
+python code/paired_sensitivity.py examples/paired_counts.csv
+python code/unlisted_recall.py examples/sample_recall.csv
+```
+
+The first command constructs four fictional records, checks span conversion,
+and compares the outputs with `examples/paired_expected.json`. In this example
+there are six gold spans across the four scored types. D finds 6, 6 and 5
+with no false positives. C finds 4, 4 and 5. The difference between the
+mean F1 scores is 13.3333 points. This illustrates why the program pools
+counts over texts before scoring each seed.
+
+## Prepare local predictions
+
+Use one evaluation set per run. Export all model predictions in that set's
+key order, retaining entries with empty predictions. The matched analyses
+decode the archived candidate scores, which the trainer exported to four
+decimal places. Candidates must score strictly above zero **at the stored
+precision**. This matters if a small positive score rounds to zero.
+
+```sh
+python code/decode_archive.py local_runs/C1234/eval400scores_c2.json C1234.json
+python code/decode_archive.py local_runs/D1234/eval400scores_c2.json D1234.json
+python code/matched_lookup.py lookup --payload local_payload.json --roads local_roads.json --predictions C1234.json --out C_lookup1234
+```
+
+Repeat for the remaining seeds. Include the agreement student and each
+control in the same count table. For a fixed predictor such as direct
+agreement, pass identical predictions under each training seed. Use
+`--target agreement` when the corresponding prediction system is named
+`agreement`. The reported difference is the target minus the comparator.
+
+## Prepare local counts
+
+Create `annotated.json`, a JSON array with one row per evaluation text.
+Map the original annotations to the eleven evaluation types and merge
+adjacent POI spans as in the paper. Use `[]` for an empty gold set.
+The following string and spans are fictional.
+
+```json
+[{"item":"x","stratum":"brief","text":"ABC12","gold":[["road",0,3],["roadno",3,5]]}]
+```
+
+All offsets use zero-based character positions and exclude the end. The
+principal score pools roads (`road`), points of interest (`poi`), communities
+or villages (`community`) and house numbers on a road (`roadno`). The separate
+building label `houseno` falls outside the four-type score. Reference markers
+also fall outside it.
+
+```sh
+python code/local_groups.py local_payload.json annotated.json grouped.json --include-fold
+python code/span_counts.py grouped.json counts.csv --pred D 1234 D1234.json --pred C 1234 C1234.json --pred C_lookup 1234 C_lookup1234/lookup.json
+```
+
+The second command shows one seed for brevity. On the same command line,
+append one `--pred SYSTEM SEED FILE` argument per additional system and
+seed. Supply all systems for each of 1234, 2025 and 42 to obtain the
+three-seed comparison. Each prediction file has the form
+`{"pred":{"x":[["road",0,3]]}}`. The converter emits a CSV row for every
+item, system, seed and type, including zeros. The last three columns count
+exact typed matches, all predictions and all gold spans, respectively.
+
+For each text, `local_groups.py` marks a near duplicate if any local training
+text reaches 0.8 Jaccard similarity between sets of character trigrams.
+Runs of at least two whitespace characters become one space. An empty union
+scores zero. With `--include-fold`, a second test also flags exact matches after
+Unicode NFKC normalization, case folding and removal of whitespace. For the
+stricter sensitivity analysis, add `--exclude` when making a separate grouped
+file. This removes flagged rows and rebuilds the components. Pass `--subset`
+to span_counts with this reduced file. Use the resulting all and cluster
+intervals. In the study the combined filter removed 73 consensus texts and
+8 development texts. For clusters, link texts sharing the exact surface string of
+an annotated road, POI or community, including matches across these types.
+Take connected components, assigning isolated texts to singleton groups.
+
+## Recompute the main and sensitivity intervals
+
+```sh
+python code/paired_sensitivity.py counts.csv --target D --seed 20261123 --draws 2000
+```
+
+Use 20261123 for the consensus set and 20261124 for development. For exact
+replication the row ordering matters. The program sorts item keys as strings.
+In each study set the keys have a common prefix followed by the first ten
+hex digits of SHA-1 of the UTF-8 local ID. The stratum strings sort in this
+order: brief fields, fields with reference expressions, regular fields,
+work-order descriptions. Cluster keys sort by the smallest item in each group.
+
+Each analysis resets the random generator. Each draw supplies the same
+multiplicities to every system and seed. Score each seed using
+`200 * sum(tp) / (sum(pred) + sum(gold))` (zero for an empty denominator).
+Average those scores over seeds, subtract the comparator, then take the
+2.5th and 97.5th percentiles of the paired differences. Report differences
+before rounding either mean. The intervals condition on the fitted models.
+
+- `all` resamples texts within each stratum, preserving its size.
+- `omit_near` first removes near duplicates and repeats stratified sampling.
+- `cluster` resamples whole connected components from the full set, with
+  replacement across all components. Group sizes can differ, and the number
+  of sampled texts can vary. Its original point estimates match `all`.
+
+For each analysis, `four_type` and `road` give the pooled and road-only F1.
+Read each comparator under the chosen target. Intervals are pointwise. The historical per-seed comparisons have separate settings in the protocol.
+
+## Road recall by directory membership
+
+Use `road_counts.py` to partition annotated road mentions by exact membership
+of their surface name in the municipal list. Supply the same prediction
+arguments and seeds as for `span_counts.py`. With a fixed model, repeat its
+predictions under each fitted seed to preserve the matched layout.
+
+```sh
+python code/road_counts.py annotated.json local_roads.json recall --pred D 1234 D1234.json --pred C_lookup 1234 C_lookup1234/lookup.json
+python code/unlisted_recall.py recall/listed.csv
+python code/unlisted_recall.py recall/unlisted.csv
+```
+
+Each CSV gives the exact road hits and total gold mentions for every name,
+system and seed. Names are represented by zero-padded ranks in Unicode sort
+order within each subset. The calculation resamples whole road names with
+replacement 2,000 times using seed 20261125. Recall weights mentions equally.
+These subsets measure directory coverage. A missing name may still occur in
+training texts. The inputs do not identify pronunciation or transcription
+errors. Keep the derived count files within the authorized environment.
+
+## Retention, candidate errors and double annotation
+
+Use the same evaluation keys throughout. The following command counts
+correct roads retained from M0, correct roads lost or gained, and agreement
+or disagreement spans repeated by one student. Repeat per seed and average
+the counts. A repeated prediction must match the road boundaries exactly.
+
+```sh
+python code/diagnose_agreement.py --annotated annotated.json --source source_eval.jsonl --model base_answers/predictions.json --student answers/predictions.json --roads local_roads.json
+```
+
+For the two-reference check, order the two annotations within each text
+by annotator identifier. Create one reference file from each position.
+The first position need not denote the same individual across texts.
+Score the remaining 1,042 texts separately against each reference.
+For all 3,000, combine counts over the full collection before computing
+each seed's four-type micro-F1, then average over training seeds. For
+each reference use paired_sensitivity with 2,000 draws and seed 20261207.
+Read the within-stratum text intervals under all. Intervals are pointwise.
+
+## Comparing agreement with High score
+
+Use the same annotation file and order for both students. Decode their
+predictions as above. Include both in counts.csv under the system names
+agreement and high. Repeat for each seed. The following examples use the
+consensus set.
+
+```sh
+python code/paired_sensitivity.py counts.csv --target agreement --seed 20261123 --draws 2000
+python code/group_influence.py counts.csv agreement high
+python code/road_errors.py annotated.json high1234.json high2025.json high42.json
+python code/road_errors.py annotated.json agreement1234.json agreement2025.json agreement42.json
+```
+
+The second command removes each shared-name group in turn and returns the
+range of paired differences and the result without the largest group.
+The last two commands count four-type and road hits, false positives and
+misses for each seed and average the counts. A false road prediction is
+assigned once, using the first applicable category below. Use all mapped
+reference types, even when reporting the four-type score.
+
+1. Exact endpoints of a reference span of another type.
+2. Overlap with a reference road at different endpoints (road boundary error).
+3. Overlap with a reference point of interest.
+4. Other overlap.
+5. No overlap.
+
+## Checking additions before student training
+
+For a separate diagnostic, apply each rule to annotated evaluation texts.
+Generate source_eval.jsonl as in Agreement.md. Supply one set of mapped
+references at a time. Use a fresh inference output directory for the
+optional local score export.
+
+```sh
+python code/stepC_train.py --arm c2 --infer --export-scores --init local_runs/base/model_base.pth --payload queries.json --out base_scored
+python code/check_additions.py --annotated annotated.json --source source_eval.jsonl --scores base_scored/scores.json --roads local_roads.json --cutoff 2.5242
+```
+
+Check windows_skipped in predictions.json. The diagnostic compares added
+roads before fitting a student. The matched analysis takes as many roads
+as the agreement rule selected on that evaluation set. The fixed analysis
+uses the last score selected in the training pool and may retain a different
+number. Substitute your training cutoff when working with another pool.
+References enter only the accuracy and error counts. Neither comparison
+measures the unknown correctness of the actual training additions.
+
+## Directory membership and paired road counts
+
+Run these summaries on authorized local files. They write aggregate counts
+to standard output. The training command reads the completed label files
+from Agreement.md. It does not use any human labels.
+
+```sh
+python code/selection_audit.py train local_payload.json local_labels/P.json joint/model.json local_roads.json joint/high_score.json
+python code/selection_audit.py eval annotated.json source_eval.jsonl base_answers/predictions.json local_roads.json
+```
+
+The three columns count eligible M0 additions, those whose exact substring
+occurs in the directory, and those retained after the directory resolves
+competing matches. A longer match can displace a listed substring. Each
+occurrence counts once. Training gives 3,426, 2,703 and 2,691. Of 258
+additions unique to High score relative to agreement, four are listed.
+The evaluation command also counts exact reference hits. Use separate
+inputs for development (53, 32, 32 candidates) and the agreement subset
+of the double annotations (335, 276, 275). These counts describe candidate
+selection before student training. No student was trained on the intermediate
+membership subset for this comparison.
+
+For the trained students, provide one pair of decoded prediction files per
+seed, agreement first. Keep the item keys identical across systems. Repeat
+with one reference file at a time for each evaluation set and annotator.
+For combined sets preserve the original item prefixes when sorting.
+
+```sh
+python code/selection_audit.py counts annotated.json --pair agreement1234.json high1234.json --pair agreement2025.json high2025.json --pair agreement42.json high42.json
+```
+
+The columns give boundary false positives, all false positives, false
+negatives and true positives for roads. Boundary errors follow the priority
+in road_errors.py. A prediction with the exact extent of another reference
+type counts as a type error. Each prediction contributes at most once.
+The output gives mean totals across fitted seeds and paired differences
+(agreement minus High score). Negative differences in false positives
+mean fewer errors under agreement. For count differences only, reset the
+NumPy generator to 20261207 for each set. Sort keys and strata as above.
+Draw 2,000 stratified samples of texts with replacement, keeping both systems
+and every seed together. The two rows of paired95 give the pointwise 2.5th
+and 97.5th percentiles. The F1 procedures above use their own seeds.

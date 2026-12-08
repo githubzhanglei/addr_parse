@@ -1,0 +1,1240 @@
+--- a/data_processing/data_process_for_le.py
++++ b/data_processing/data_process_for_le.py
+@@ -3 +2,0 @@
+-from utils.tools import token_rematch
+@@ -16,0 +16,2 @@
++from pathlib import Path
++import random
+@@ -17,0 +19,6 @@
++from data_processing.span_alignment_v2 import (
++    encode_half_open_span,
++    inclusive_raw_to_half_open,
++    tokenize_with_native_offsets,
++    align_char_features_to_tokens,
++)
+@@ -19,0 +27,3 @@
++
++UPPER_ADMIN_TYPES = {"country", "prov", "city", "district", "town", "devzone"}
++CONSISTENCY_EXCLUDE_TYPES = UPPER_ADMIN_TYPES | {"person", "assist", "redundant", "otherinfo"}
+@@ -35,0 +46,10 @@
++        self.admin_invariance = bool(getattr(args, "admin_invariance", False))
++        self.admin_virtual_augmentation = bool(getattr(args, "admin_virtual_augmentation", False))
++        self.invariance_drop_prob = float(getattr(args, "invariance_drop_prob", 1.0))
++        self.invariance_selection_seed = int(getattr(args, "invariance_selection_seed", 20260615))
++        self.last_invariance_selected_indices = set()
++        self.last_invariance_selection_stats = {}
++        self.last_virtual_augmentation_stats = {}
++        self._admin_builder = None
++        self._admin_by_level = None
++        self._admin_max_len = None
+@@ -39,0 +60,165 @@
++        if self.admin_invariance or self.admin_virtual_augmentation:
++            self._init_text_admin_builder(args.admin_root_path)
++
++    def _init_text_admin_builder(self, admin_root_path):
++        project_root = Path(__file__).resolve().parents[4]
++        scripts_dir = project_root / "scripts"
++        if str(scripts_dir) not in sys.path:
++            sys.path.insert(0, str(scripts_dir))
++        from prepare_gtbert_text_admin5_plus_20260614 import build_admin_ids, load_admin_names
++
++        admin_root = Path(admin_root_path)
++        if not admin_root.is_absolute():
++            admin_root = (Path(__file__).resolve().parents[1] / admin_root).resolve()
++        self._admin_by_level, self._admin_max_len = load_admin_names(admin_root, include_aliases=False)
++        self._admin_builder = build_admin_ids
++
++    def rebuild_text_admin_ids(self, text):
++        if self._admin_builder is None:
++            return [0] * len(text)
++        admin, _ = self._admin_builder(text, self._admin_by_level, self._admin_max_len)
++        return admin
++
++    def _has_upper_admin(self, row):
++        return any(ent.get("type") in UPPER_ADMIN_TYPES for ent in row.get("labels", []))
++
++    def _strip_would_be_valid(self, row):
++        text_len = len(row.get("text", ""))
++        if text_len == 0:
++            return False
++        deleted = [False] * text_len
++        for ent in row.get("labels", []):
++            if ent.get("type") not in UPPER_ADMIN_TYPES:
++                continue
++            start = max(0, int(ent["start_idx"]))
++            end = min(text_len - 1, int(ent["end_idx"]))
++            for idx in range(start, end + 1):
++                deleted[idx] = True
++        return any(deleted) and not all(deleted)
++
++    def _advance_selection_rng(self, rng, rows, collect=False):
++        selected = set()
++        stats = {"records": len(rows), "eligible": 0, "attempted": 0, "selected": 0, "invalid_after_strip": 0}
++        for idx, row in enumerate(rows):
++            if not self._has_upper_admin(row):
++                continue
++            stats["eligible"] += 1
++            if rng.random() > self.invariance_drop_prob:
++                continue
++            stats["attempted"] += 1
++            if not self._strip_would_be_valid(row):
++                stats["invalid_after_strip"] += 1
++                continue
++            stats["selected"] += 1
++            if collect:
++                selected.add(idx)
++        return selected, stats
++
++    def select_invariance_indices(self, filename, current_rows):
++        rng = random.Random(self.invariance_selection_seed)
++        path = Path(filename)
++        if not path.is_absolute():
++            path = Path.cwd() / path
++        dataset = path.parent.name
++        if dataset == "GeoETA":
++            cadd_train = path.parent.parent / "CADD" / "train.json"
++            if cadd_train.exists():
++                with cadd_train.open(encoding="utf-8") as f:
++                    cadd_rows = json.load(f)
++                self._advance_selection_rng(rng, cadd_rows, collect=False)
++        selected, stats = self._advance_selection_rng(rng, current_rows, collect=True)
++        stats.update({
++            "dataset": dataset,
++            "drop_prob": self.invariance_drop_prob,
++            "selection_seed": self.invariance_selection_seed,
++        })
++        return selected, stats
++
++    def make_stripped_admin_copy(self, row):
++        text = row.get("text", "")
++        labels = row.get("labels", [])
++        if not text:
++            return None, {"empty_text": 1}
++
++        deleted = [False] * len(text)
++        stats = {}
++        for ent in labels:
++            if ent.get("type") not in UPPER_ADMIN_TYPES:
++                continue
++            start = max(0, int(ent["start_idx"]))
++            end = min(len(text) - 1, int(ent["end_idx"]))
++            if start > end:
++                continue
++            stats[f"dropped_label:{ent.get('type')}"] = stats.get(f"dropped_label:{ent.get('type')}", 0) + 1
++            for idx in range(start, end + 1):
++                deleted[idx] = True
++
++        if not any(deleted):
++            return None, {"no_deleted_chars": 1}
++        if all(deleted):
++            return None, {"empty_after_drop": 1}
++
++        old_to_new = {}
++        chars = []
++        for old_idx, ch in enumerate(text):
++            if deleted[old_idx]:
++                continue
++            old_to_new[old_idx] = len(chars)
++            chars.append(ch)
++        new_text = "".join(chars)
++        if not new_text:
++            return None, {"empty_after_drop": 1}
++
++        new_labels = []
++        for ent in labels:
++            ent_type = ent.get("type")
++            start = int(ent["start_idx"])
++            end = int(ent["end_idx"])
++            if ent_type in UPPER_ADMIN_TYPES:
++                continue
++            if start < 0 or end >= len(text) or start > end:
++                stats["invalid_label_span"] = stats.get("invalid_label_span", 0) + 1
++                continue
++            if any(deleted[pos] for pos in range(start, end + 1)):
++                key = f"skipped_partial_overlap:{ent_type}"
++                stats[key] = stats.get(key, 0) + 1
++                continue
++            if start not in old_to_new or end not in old_to_new:
++                key = f"skipped_unmapped:{ent_type}"
++                stats[key] = stats.get(key, 0) + 1
++                continue
++            copied = dict(ent)
++            copied["start_idx"] = old_to_new[start]
++            copied["end_idx"] = old_to_new[end]
++            new_labels.append(copied)
++
++        new_admin = self.rebuild_text_admin_ids(new_text)
++        stats["deleted_chars"] = sum(1 for value in deleted if value)
++        stats["kept_chars"] = len(new_text)
++        stats["kept_labels"] = len(new_labels)
++        return {"text": new_text, "labels": new_labels, "admin": new_admin}, stats
++
++    def append_virtual_admin_dropout_copies(self, rows, selected_indices):
++        out_rows = list(rows)
++        aggregate = {
++            "source_records": len(rows),
++            "selected_indices": len(selected_indices),
++            "augmented_records": 0,
++            "drop_prob": self.invariance_drop_prob,
++            "selection_seed": self.invariance_selection_seed,
++            "mode": "virtual_original_plus_admin_dropout",
++            "dropout_stats": {},
++        }
++        dropout_stats = {}
++        for idx, row in enumerate(rows):
++            if idx not in selected_indices:
++                continue
++            dropped, stats = self.make_stripped_admin_copy(row)
++            for key, value in stats.items():
++                dropout_stats[key] = dropout_stats.get(key, 0) + int(value)
++            if dropped is None:
++                continue
++            out_rows.append(dropped)
++            aggregate["augmented_records"] += 1
++        aggregate["dropout_stats"] = dict(sorted(dropout_stats.items()))
++        return out_rows, aggregate
+@@ -63 +248,2 @@
+-        labels=json.load(open(label_path))
++        with open(label_path, encoding='utf-8') as f:
++            labels = json.load(f)
+@@ -168 +354,3 @@
+-            for d in json.load(open(file)):
++            with open(file, encoding='utf-8') as f:
++                data = json.load(f)
++            for d in data:
+@@ -250,0 +439,25 @@
++
++    def build_char_word_ids(self, text):
++        """Per-character lexicon word ids: the first ``max_word_num`` words of each character."""
++        return [
++            self.word_vocab.convert_tokens_to_ids(words[:self.max_word_num])
++            for words in self.get_char2words(list(text))
++        ]
++
++    def build_word_tensors(self, text):
++        chars = list(text)
++        char_index2words = self.get_char2words(chars)
++        word_ids_list = []
++        word_pad_id = self.word_vocab.convert_token_to_id('[PAD]')
++        for words in char_index2words:
++            words = words[:self.max_word_num]
++            word_ids = self.word_vocab.convert_tokens_to_ids(words)
++            word_ids += [word_pad_id] * (self.max_word_num - len(word_ids))
++            word_ids_list.append(word_ids)
++        word_ids_list = [[word_pad_id] * self.max_word_num] + word_ids_list + [[word_pad_id] * self.max_word_num]
++        if len(word_ids_list) > self.max_seq_length:
++            word_ids_list = word_ids_list[: self.max_seq_length]
++        word_ids_list += [[word_pad_id] * self.max_word_num] * (self.max_seq_length - len(word_ids_list))
++        word_ids = torch.LongTensor(word_ids_list)
++        word_mask = (word_ids != word_pad_id).long()
++        return word_ids, word_mask
+@@ -320,2 +533,3 @@
+-        单条格式：[text, (start, end, label), (start, end, label), ...]，
+-                  意味着text[start:end + 1]是类型为label的实体。
++        单条内部格式：[text, (start, end, label), ...]，其中 ``end`` 是
++        排他字符端点，意味着 ``text[start:end]`` 是该实体。源 JSON 的
++        ``end_idx`` 为包含式端点，只在读取时转换一次。
+@@ -325 +539,10 @@
+-        for d in json.load(open(filename)): #d = line
++        with open(filename, encoding='utf-8') as f:
++            data = json.load(f)
++        if is_train and (self.admin_invariance or self.admin_virtual_augmentation):
++            self.last_invariance_selected_indices, self.last_invariance_selection_stats = self.select_invariance_indices(filename, data)
++            if self.admin_virtual_augmentation:
++                data, self.last_virtual_augmentation_stats = self.append_virtual_admin_dropout_copies(
++                    data,
++                    self.last_invariance_selected_indices,
++                )
++        for d in data: #d = line
+@@ -329,47 +552,4 @@
+-            #把d['text']句子分割成每个字符的list
+-            text = list(d['text'])
+-            # print("resultList",resultList)
+-            # print("text",text)
+-            char_index2words = self.get_char2words(text)
+-
+-            word_ids_list = []
+-            word_pad_id = self.word_vocab.convert_token_to_id('[PAD]')
+-            for words in char_index2words:
+-                words = words[:self.max_word_num]
+-                word_ids = self.word_vocab.convert_tokens_to_ids(words)
+-                word_pad_num = self.max_word_num - len(words)
+-                word_ids = word_ids + [word_pad_id] * word_pad_num
+-                word_ids_list.append(word_ids)
+-            # print("word_ids_list1",word_ids_list)
+-            # 开头和结尾进行padding
+-            word_ids_list = [[word_pad_id] * self.max_word_num] + word_ids_list + [[word_pad_id] * self.max_word_num]
+-
+-            if len(word_ids_list) > self.max_seq_length:
+-                word_ids_list = word_ids_list[: self.max_seq_length]
+-            # input_mask = [1] * len(input_ids)
+-            # token_type_ids = [0] * len(input_ids)
+-
+-            # padding
+-            padding_length = self.max_seq_length - len(word_ids_list)
+-            # input_ids += [pad_token_id] * padding_length
+-            # input_mask += [0] * padding_length
+-            # token_type_ids += [0] * padding_length
+-            # label_ids += [pad_label_id] * padding_length
+-            word_ids_list += [[word_pad_id]*self.max_word_num] * padding_length
+-            # print("word_ids_list",word_ids_list)
+-            # print("len(word_ids_list)",len(word_ids_list))
+-            # sys.exit()
+-
+-            # text = ''.join(text)
+-            # input_ids = torch.LongTensor(input_ids)
+-            # label_ids = torch.LongTensor(label_ids)
+-            # input_mask = torch.LongTensor(input_mask)
+-            # token_type_ids = torch.LongTensor(token_type_ids)
+-            word_ids = torch.LongTensor(word_ids_list)
+-            word_mask = (word_ids != word_pad_id).long()
+-            # feature = {'word_ids': word_ids, 'word_mask': word_mask}
+-            # features.append(feature)
+-
+-
+-            D[-1].append(word_ids) #d[1]
+-            D[-1].append(word_mask)#d[2]
++            # v2: lexicon features stay per character here; NerDataset and
++            # InvarianceNerDataset align them to tokenizer tokens with native offsets.
++            D[-1].append(self.build_char_word_ids(d['text']))  # d[2]: per-character lexicon word ids
++            D[-1].append(None)  # d[3]: placeholder so entity tuples still start at d[4]
+@@ -384 +564,4 @@
+-                    D[-1].append((start, end+1, label))
++                    # The source JSON uses an inclusive end.  From this point
++                    # forward every character span is canonical [start, end).
++                    D[-1].append(inclusive_raw_to_half_open(start, end, len(d['text'])))
++                    D[-1][-1] = (*D[-1][-1], label)
+@@ -396,0 +580,9 @@
++def token_aligned_feature_tensors(offsets, char_admin, char_word_ids, max_word_num, word_pad_id):
++    """Tensor form of ``align_char_features_to_tokens`` (v2 feature contract)."""
++    admin_ids, word_ids = align_char_features_to_tokens(
++        offsets, char_admin, char_word_ids, max_word_num, word_pad_id
++    )
++    word_ids = torch.LongTensor(word_ids)
++    return torch.LongTensor(admin_ids), word_ids, (word_ids != word_pad_id).long()
++
++
+@@ -398 +590 @@
+-    def __init__(self, data, tokenizer, categories_size, categories2id,maxlen):
++    def __init__(self, data, tokenizer, categories_size, categories2id, maxlen, word_pad_id=0, max_word_num=3):
+@@ -403,0 +596,2 @@
++        self.word_pad_id = int(word_pad_id)
++        self.max_word_num = int(max_word_num)
+@@ -409,2 +602,0 @@
+-        # print("interator",self.data[idx])
+-
+@@ -412,30 +604,9 @@
+-        admin = d[1]
+-        word_ids=d[2]
+-        word_mask=d[3]
+-
+-        label = torch.zeros((self.categories_size, self.maxlen, self.maxlen)) #初始化三维的类别、start、end的tensor
+-        context = self.tokenizer(d[0], return_offsets_mapping=True, max_length=self.maxlen, truncation=True,
+-                            padding='max_length', return_tensors='pt')
+-
+-        # assert len(context['input_ids'].squeeze()) == len(word_ids) == len(word_mask)
+-
+-        #这里的tokenizer自动添加special_token和padding，如果需要为dataset中添加word id和word mask，则需要自己进行special token的添加和padding长度
+-        #将admin与context中的input_ids的padding对齐
+-        # cls_token_id = self.tokenizer.cls_token_id
+-        # sep_token_id = self.tokenizer.sep_token_id
+-        pad_token_id = self.tokenizer.pad_token_id
+-        admin_ids = [0] + admin + [0]
+-
+-        if len(admin_ids) > self.maxlen:
+-            admin_ids = admin_ids[: self.maxlen]
+-        padding_length = self.maxlen - len(admin_ids)
+-        admin_ids += [pad_token_id] * padding_length
+-        admin_ids = torch.LongTensor(admin_ids)
+-        # print("admin_ids",admin_ids)
+-        # print(len(admin_ids))
+-        # print(len(context.input_ids[0]))
+-        # sys.exit()
+-        tokens = self.tokenizer.tokenize(d[0], max_length=self.maxlen, add_special_tokens=True)
+-        mapping = token_rematch().rematch(d[0], tokens) #给出原始的text和tokenize后的tokens的映射关系
+-        start_mapping = {j[0]: i for i, j in enumerate(mapping) if j}
+-        end_mapping = {j[-1]: i for i, j in enumerate(mapping) if j}
++        label = torch.zeros((self.categories_size, self.maxlen, self.maxlen))  # [category, token_start, token_end]
++        context, offsets, start_mapping, end_mapping = tokenize_with_native_offsets(
++            self.tokenizer, d[0], self.maxlen
++        )
++        # v2: character-level admin and lexicon features follow the same native
++        # offsets as the labels, so merged digit/Latin tokens no longer shift them.
++        admin_ids, word_ids, word_mask = token_aligned_feature_tensors(
++            offsets, d[1], d[2], self.max_word_num, self.word_pad_id
++        )
+@@ -443,9 +614,5 @@
+-        # for entity_input in d[1:]:
+-            start, end = entity_input[0], entity_input[1]
+-            if start in start_mapping and end in end_mapping and start < self.maxlen and end < self.maxlen:
+-                start = start_mapping[start]
+-                end = end_mapping[end]
+-                label[self.categories2id[entity_input[2]], start, end] = 1 #对应位置的label置为1
+-        # label =
+-        # return context, label
+-
++            encoding = encode_half_open_span(
++                entity_input[0], entity_input[1], start_mapping, end_mapping
++            )
++            if encoding is not None:
++                label[self.categories2id[entity_input[2]], encoding.token_start, encoding.token_end] = 1
+@@ -452,0 +620,199 @@
++
++
++class InvarianceNerDataset(Dataset):
++    def __init__(self, data, tokenizer, categories_size, categories2id, maxlen, processor, selected_indices=None):
++        self.data = data
++        self.tokenizer = tokenizer
++        self.maxlen = maxlen
++        self.categories_size = categories_size
++        self.categories2id = categories2id
++        self.processor = processor
++        self.selected_indices = set(selected_indices or [])
++        self.word_pad_id = processor.word_vocab.convert_token_to_id('[PAD]')
++        self.max_word_num = processor.max_word_num
++
++    def __len__(self):
++        return len(self.data)
++
++    def _context_and_features(self, text, char_admin, char_word_ids):
++        context, offsets, _start_mapping, _end_mapping = tokenize_with_native_offsets(
++            self.tokenizer, text, self.maxlen
++        )
++        admin_ids, word_ids, word_mask = token_aligned_feature_tensors(
++            offsets, char_admin, char_word_ids, self.max_word_num, self.word_pad_id
++        )
++        return context, admin_ids, word_ids, word_mask
++
++    def _token_maps(self, text):
++        _context, _offsets, start_mapping, end_mapping = tokenize_with_native_offsets(
++            self.tokenizer, text, self.maxlen
++        )
++        return start_mapping, end_mapping
++
++    def _build_label_and_positions(self, text, entities):
++        label = torch.zeros((self.categories_size, self.maxlen, self.maxlen))
++        start_mapping, end_mapping = self._token_maps(text)
++        positions = {}
++        for entity_idx, entity_input in enumerate(entities):
++            start, end, entity_type = entity_input[0], entity_input[1], entity_input[2]
++            if entity_type not in self.categories2id:
++                continue
++            encoding = encode_half_open_span(start, end, start_mapping, end_mapping)
++            if encoding is not None:
++                token_start = encoding.token_start
++                token_end = encoding.token_end
++                category_id = self.categories2id[entity_type]
++                label[category_id, token_start, token_end] = 1
++                positions[entity_idx] = (category_id, token_start, token_end)
++        return label, positions
++
++    def _strip_upper_admin_view(self, idx, text, entities):
++        if idx not in self.selected_indices:
++            return None
++        mask = [False] * len(text)
++        for start, end, entity_type in entities:
++            if entity_type not in UPPER_ADMIN_TYPES:
++                continue
++            start = max(0, int(start))
++            end = min(len(text), int(end))
++            for char_idx in range(start, end):
++                mask[char_idx] = True
++        if not any(mask):
++            return None
++
++        old_to_new = {}
++        chars = []
++        for old_idx, ch in enumerate(text):
++            if mask[old_idx]:
++                continue
++            old_to_new[old_idx] = len(chars)
++            chars.append(ch)
++        stripped_text = ''.join(chars)
++        if not stripped_text:
++            return None
++
++        stripped_entities = []
++        shared_pairs = []
++        for entity_idx, (start, end, entity_type) in enumerate(entities):
++            if entity_type in UPPER_ADMIN_TYPES:
++                continue
++            if start < 0 or end > len(text) or start >= end:
++                continue
++            if any(mask[pos] for pos in range(start, end)):
++                continue
++            if start not in old_to_new or (end - 1) not in old_to_new:
++                continue
++            copied = (old_to_new[start], old_to_new[end - 1] + 1, entity_type)
++            stripped_idx = len(stripped_entities)
++            stripped_entities.append(copied)
++            if entity_type not in CONSISTENCY_EXCLUDE_TYPES:
++                shared_pairs.append((entity_idx, stripped_idx))
++
++        stripped_admin = self.processor.rebuild_text_admin_ids(stripped_text)
++        stripped_char_word_ids = self.processor.build_char_word_ids(stripped_text)
++        return stripped_text, stripped_admin, stripped_char_word_ids, stripped_entities, shared_pairs
++
++    def __getitem__(self, idx):
++        d = self.data[idx]
++        text = d[0]
++        entities = d[4:]
++
++        context, admin_ids, word_ids, word_mask = self._context_and_features(text, d[1], d[2])
++        label, full_positions = self._build_label_and_positions(text, entities)
++
++        stripped = self._strip_upper_admin_view(idx, text, entities)
++        if stripped is None:
++            empty_pairs = torch.zeros((0, 5), dtype=torch.long)
++            return (
++                context,
++                admin_ids,
++                word_ids,
++                word_mask,
++                label,
++                context,
++                admin_ids,
++                word_ids,
++                word_mask,
++                label,
++                torch.tensor(0, dtype=torch.long),
++                empty_pairs,
++            )
++
++        stripped_text, stripped_admin, stripped_char_word_ids, stripped_entities, shared_pairs = stripped
++        stripped_context, stripped_admin_ids, stripped_word_ids, stripped_word_mask = self._context_and_features(
++            stripped_text, stripped_admin, stripped_char_word_ids
++        )
++        stripped_label, stripped_positions = self._build_label_and_positions(stripped_text, stripped_entities)
++
++        pair_rows = []
++        for full_entity_idx, stripped_entity_idx in shared_pairs:
++            if full_entity_idx not in full_positions or stripped_entity_idx not in stripped_positions:
++                continue
++            full_cat, full_start, full_end = full_positions[full_entity_idx]
++            strip_cat, strip_start, strip_end = stripped_positions[stripped_entity_idx]
++            if full_cat != strip_cat:
++                continue
++            pair_rows.append([full_cat, full_start, full_end, strip_start, strip_end])
++        pairs = torch.LongTensor(pair_rows) if pair_rows else torch.zeros((0, 5), dtype=torch.long)
++        return (
++            context,
++            admin_ids,
++            word_ids,
++            word_mask,
++            label,
++            stripped_context,
++            stripped_admin_ids,
++            stripped_word_ids,
++            stripped_word_mask,
++            stripped_label,
++            torch.tensor(1, dtype=torch.long),
++            pairs,
++        )
++
++
++def invariance_collate_fn(batch):
++    def stack_context(index):
++        return {
++            'input_ids': torch.cat([item[index]['input_ids'] for item in batch], dim=0),
++            'attention_mask': torch.cat([item[index]['attention_mask'] for item in batch], dim=0),
++            'token_type_ids': torch.cat([item[index]['token_type_ids'] for item in batch], dim=0),
++        }
++
++    full_context = stack_context(0)
++    stripped_context = stack_context(5)
++    full_admin_ids = torch.stack([item[1] for item in batch], dim=0)
++    full_word_ids = torch.stack([item[2] for item in batch], dim=0)
++    full_word_mask = torch.stack([item[3] for item in batch], dim=0)
++    full_label = torch.stack([item[4] for item in batch], dim=0)
++    stripped_admin_ids = torch.stack([item[6] for item in batch], dim=0)
++    stripped_word_ids = torch.stack([item[7] for item in batch], dim=0)
++    stripped_word_mask = torch.stack([item[8] for item in batch], dim=0)
++    stripped_label = torch.stack([item[9] for item in batch], dim=0)
++    stripped_valid = torch.stack([item[10] for item in batch], dim=0)
++
++    pair_batches = []
++    for batch_idx, item in enumerate(batch):
++        pairs = item[11]
++        if pairs.numel() == 0:
++            continue
++        batch_col = torch.full((pairs.shape[0], 1), batch_idx, dtype=torch.long)
++        pair_batches.append(torch.cat([batch_col, pairs], dim=1))
++    if pair_batches:
++        consistency_pairs = torch.cat(pair_batches, dim=0)
++    else:
++        consistency_pairs = torch.zeros((0, 6), dtype=torch.long)
++
++    return (
++        full_context,
++        full_admin_ids,
++        full_word_ids,
++        full_word_mask,
++        full_label,
++        stripped_context,
++        stripped_admin_ids,
++        stripped_word_ids,
++        stripped_word_mask,
++        stripped_label,
++        stripped_valid,
++        consistency_pairs,
++    )
+@@ -485 +851,14 @@
+-        train_data = NerDataset(train_data, processor.tokenizer, categories_size, categories2id,maxlen=maxlen)
++        if getattr(processor, "admin_invariance", False):
++            train_data = InvarianceNerDataset(
++                train_data,
++                processor.tokenizer,
++                categories_size,
++                categories2id,
++                maxlen=maxlen,
++                processor=processor,
++                selected_indices=getattr(processor, "last_invariance_selected_indices", set()),
++            )
++            collate_fn = invariance_collate_fn
++        else:
++            train_data = NerDataset(train_data, processor.tokenizer, categories_size, categories2id, maxlen=maxlen, word_pad_id=processor.word_vocab.convert_token_to_id('[PAD]'), max_word_num=processor.max_word_num)
++            collate_fn = None
+@@ -488 +867 @@
+-            train_dataloader = DataLoader(train_data, batch_size=batch_size, sampler=train_sampler, shuffle=False)
++            train_dataloader = DataLoader(train_data, batch_size=batch_size, sampler=train_sampler, shuffle=False, collate_fn=collate_fn)
+@@ -490 +869 @@
+-            train_dataloader = DataLoader(train_data, batch_size=batch_size, shuffle=True)
++            train_dataloader = DataLoader(train_data, batch_size=batch_size, shuffle=True, collate_fn=collate_fn)
+@@ -494 +873 @@
+-        train_data = NerDataset(train_data, processor.tokenizer, categories_size, categories2id,maxlen=maxlen)
++        train_data = NerDataset(train_data, processor.tokenizer, categories_size, categories2id, maxlen=maxlen, word_pad_id=processor.word_vocab.convert_token_to_id('[PAD]'), max_word_num=processor.max_word_num)
+@@ -509 +888 @@
+-#     a = 1
+\ No newline at end of file
++#     a = 1
+--- /dev/null
++++ b/data_processing/span_alignment_v2.py
+@@ -0,0 +1,139 @@
++"""Coordinate-safe span alignment for the v2 address parsing pipeline.
++
++Raw annotations are converted once at input from inclusive endpoints to
++half-open character spans ``[char_start, char_end)``.  Model labels retain
++inclusive *token indices*, because the GlobalPointer tensor is indexed by the
++first and last token of a span.  Native FastTokenizer offsets are the only
++character-to-token mapping used here.
++"""
++
++from dataclasses import dataclass
++
++
++@dataclass(frozen=True)
++class SpanEncoding:
++    token_start: int
++    token_end: int
++
++
++class CoordinateStabilityError(ValueError):
++    """Raised before training when lower-casing would change raw coordinates."""
++
++
++def require_coordinate_stability(text: str) -> None:
++    """Fail closed for Unicode characters whose lowercase form changes length."""
++    for char_index, char in enumerate(text):
++        if len(char.lower()) != 1:
++            raise CoordinateStabilityError(
++                "lowercase normalization changes character coordinates at "
++                f"char_index={char_index}"
++            )
++
++
++def inclusive_raw_to_half_open(start: int, end_inclusive: int, text_length: int):
++    """Validate a raw inclusive span and return its canonical half-open form."""
++    start = int(start)
++    end_inclusive = int(end_inclusive)
++    if start < 0 or end_inclusive < start or end_inclusive >= text_length:
++        raise ValueError("invalid inclusive raw annotation span")
++    return start, end_inclusive + 1
++
++
++def tokenize_with_native_offsets(tokenizer, text: str, max_length: int):
++    """Tokenize text and build raw-character boundary maps from native offsets."""
++    require_coordinate_stability(text)
++    context = tokenizer(
++        text,
++        return_offsets_mapping=True,
++        max_length=max_length,
++        truncation=True,
++        padding="max_length",
++        return_tensors="pt",
++    )
++    offsets = [tuple(map(int, pair)) for pair in context.pop("offset_mapping")[0].tolist()]
++    start_mapping = {}
++    end_mapping = {}
++    for token_index, (char_start, char_end) in enumerate(offsets):
++        # (0, 0) represents special/padding tokens.  Other offsets use raw
++        # text coordinates even when the tokenizer lower-cases internally.
++        if char_end <= char_start:
++            continue
++        start_mapping[char_start] = token_index
++        end_mapping[char_end] = token_index
++    return context, offsets, start_mapping, end_mapping
++
++
++def encode_half_open_span(char_start: int, char_end: int, start_mapping, end_mapping):
++    """Map ``[char_start, char_end)`` to inclusive tensor token indices."""
++    char_start = int(char_start)
++    char_end = int(char_end)
++    if char_start >= char_end:
++        return None
++    if char_start not in start_mapping or char_end not in end_mapping:
++        return None
++    return SpanEncoding(start_mapping[char_start], end_mapping[char_end])
++
++
++def decode_token_span(token_start: int, token_end: int, offsets):
++    """Return the raw half-open character span for inclusive tensor indices."""
++    if token_start < 0 or token_end < token_start or token_end >= len(offsets):
++        return None
++    char_start = offsets[token_start][0]
++    char_end = offsets[token_end][1]
++    if char_end <= char_start:
++        return None
++    return char_start, char_end
++
++
++def score_exact_character_spans(predicted, gold):
++    """Independent exact scorer over complete typed raw-character spans.
++
++    Inputs are iterables of ``(char_start, char_end, entity_type)`` with
++    half-open character endpoints.  No tokenizer coverage filter is applied.
++    """
++    predicted = set(predicted)
++    gold = set(gold)
++    tp = len(predicted & gold)
++    fp = len(predicted - gold)
++    fn = len(gold - predicted)
++    precision = tp / (tp + fp) if tp + fp else 0.0
++    recall = tp / (tp + fn) if tp + fn else 0.0
++    f1 = 2 * tp / (2 * tp + fp + fn) if 2 * tp + fp + fn else 0.0
++    return {"tp": tp, "fp": fp, "fn": fn, "precision": precision, "recall": recall, "f1": f1}
++
++
++def align_char_features_to_tokens(offsets, char_admin, char_word_ids, max_word_num, word_pad_id, admin_pad_id=0):
++    """Align character-level features to tokenizer positions using native offsets.
++
++    ``offsets`` holds one ``(char_start, char_end)`` pair per model position, with
++    ``(0, 0)`` for special and padding positions. A token covering characters
++    ``[char_start, char_end)`` receives:
++    - administrative type: the first non-zero value among its characters, else 0;
++    - lexicon words: the order-preserving union of its characters' word ids,
++      truncated to ``max_word_num`` and padded with ``word_pad_id``.
++    For a single-character token this equals that character's features.
++    """
++    admin_ids = []
++    word_ids = []
++    for char_start, char_end in offsets:
++        if char_end <= char_start:
++            admin_ids.append(admin_pad_id)
++            word_ids.append([word_pad_id] * max_word_num)
++            continue
++        admin_value = 0
++        for char_index in range(char_start, char_end):
++            if char_index < len(char_admin) and int(char_admin[char_index]) != 0:
++                admin_value = int(char_admin[char_index])
++                break
++        admin_ids.append(admin_value)
++        merged, seen = [], set()
++        for char_index in range(char_start, char_end):
++            if char_index >= len(char_word_ids):
++                continue
++            for word_id in char_word_ids[char_index]:
++                if word_id not in seen:
++                    seen.add(word_id)
++                    merged.append(int(word_id))
++        merged = merged[:max_word_num]
++        word_ids.append(merged + [word_pad_id] * (max_word_num - len(merged)))
++    return admin_ids, word_ids
+--- a/model/model.py
++++ b/model/model.py
+@@ -13,0 +14,34 @@
++
++
++LABEL_LEVELS = {
++    "country": 1,
++    "prov": 2,
++    "city": 3,
++    "district": 4,
++    "devzone": 4,
++    "town": 5,
++    "community": 6,
++    "village_group": 6,
++    "road": 7,
++    "subroad": 7,
++    "roadno": 8,
++    "subroadno": 8,
++    "intersection": 8,
++    "distance": 8,
++    "poi": 9,
++    "subpoi": 9,
++    "houseno": 10,
++    "cellno": 11,
++    "floorno": 12,
++    "roomno": 13,
++    "person": 0,
++    "assist": 0,
++    "redundant": 0,
++    "otherinfo": 0,
++}
++
++
++def label_levels_for_categories(id2categories, categories_size):
++    return [LABEL_LEVELS.get(id2categories[idx], 0) for idx in range(categories_size)]
++
++
+@@ -157 +191,50 @@
+-        return pred,logits
+\ No newline at end of file
++        return pred,logits
++
++
++class EfficientGlobalPointerNetLevelCRF(nn.Module):
++    def __init__(self, model_path, config, categories_size, head_size, hidden_size, trial=None):
++        super(EfficientGlobalPointerNetLevelCRF, self).__init__()
++        self.categories_size = categories_size
++        self.globalpointer = EfficientGlobalPointer(self.categories_size, head_size, hidden_size)
++        self.word_embeddings = nn.Embedding(config.word_vocab_size, config.word_embed_dim)
++        config.learned_level_crf = True
++        self.bert = LEBertModel.from_pretrained(model_path, config=config)
++        label_level_ids = getattr(config, "label_level_ids", [0] * categories_size)
++        self.register_buffer("label_level_ids", torch.LongTensor(label_level_ids), persistent=True)
++
++    def build_level_targets(self, label, attention_mask):
++        batch_size, _, seq_len, _ = label.shape
++        targets = torch.zeros((batch_size, seq_len), dtype=torch.long, device=label.device)
++        spans = (label > 0).nonzero(as_tuple=False)
++        for batch_idx, label_idx, start_idx, end_idx in spans.tolist():
++            level = int(self.label_level_ids[label_idx].item())
++            if level <= 0:
++                continue
++            if start_idx >= seq_len:
++                continue
++            end_idx = min(end_idx, seq_len - 1)
++            current = targets[batch_idx, start_idx : end_idx + 1]
++            replacement = torch.full_like(current, level)
++            targets[batch_idx, start_idx : end_idx + 1] = torch.maximum(current, replacement)
++        return targets * attention_mask.long()
++
++    def forward(self, input_ids, attention_mask, token_type_ids, admin_ids, word_ids, word_mask, label=None):
++        word_embeddings = self.word_embeddings(word_ids)
++        bert_encoder = self.bert(
++            input_ids,
++            attention_mask=attention_mask,
++            token_type_ids=token_type_ids,
++            admin_ids=None,
++            word_embeddings=word_embeddings,
++            word_mask=word_mask,
++        )
++        bert_encoder = bert_encoder.last_hidden_state
++        pred, logits = self.globalpointer(bert_encoder, mask=attention_mask)
++        level_loss = None
++        if label is not None:
++            emissions = self.bert.encoder.latest_level_emissions
++            level_targets = self.build_level_targets(label, attention_mask)
++            level_loss = self.bert.encoder.level_crf.neg_log_likelihood(
++                emissions, level_targets, attention_mask.bool()
++            )
++        return pred, logits, level_loss
+--- a/model/lebert.py
++++ b/model/lebert.py
+@@ -75,0 +76,57 @@
++
++
++class LinearChainLevelCRF(nn.Module):
++    def __init__(self, num_tags: int):
++        super().__init__()
++        self.num_tags = num_tags
++        self.transitions = nn.Parameter(torch.zeros(num_tags, num_tags))
++
++    def _normalize_mask(self, mask, emissions):
++        if mask is None:
++            return torch.ones(emissions.shape[:2], dtype=torch.bool, device=emissions.device)
++        return mask.to(device=emissions.device).bool()
++
++    def _forward_backward(self, emissions, mask):
++        mask = self._normalize_mask(mask, emissions)
++        batch_size, seq_len, _ = emissions.shape
++
++        alpha = emissions[:, 0]
++        alphas = [alpha]
++        for idx in range(1, seq_len):
++            score = alpha.unsqueeze(2) + self.transitions.unsqueeze(0) + emissions[:, idx].unsqueeze(1)
++            next_alpha = torch.logsumexp(score, dim=1)
++            alpha = torch.where(mask[:, idx].unsqueeze(1), next_alpha, alpha)
++            alphas.append(alpha)
++        alpha_tensor = torch.stack(alphas, dim=1)
++        log_z = torch.logsumexp(alpha, dim=1)
++
++        beta = emissions.new_zeros(batch_size, self.num_tags)
++        betas = [None] * seq_len
++        betas[-1] = beta
++        for idx in range(seq_len - 2, -1, -1):
++            score = self.transitions.unsqueeze(0) + emissions[:, idx + 1].unsqueeze(1) + beta.unsqueeze(1)
++            next_beta = torch.logsumexp(score, dim=2)
++            beta = torch.where(mask[:, idx + 1].unsqueeze(1), next_beta, beta)
++            betas[idx] = beta
++        beta_tensor = torch.stack(betas, dim=1)
++        return alpha_tensor, beta_tensor, log_z
++
++    def marginals(self, emissions, mask):
++        mask = self._normalize_mask(mask, emissions)
++        alpha, beta, log_z = self._forward_backward(emissions, mask)
++        log_marginals = alpha + beta - log_z[:, None, None]
++        marginals = torch.exp(log_marginals)
++        zero_level = torch.zeros_like(marginals)
++        zero_level[..., 0] = 1.0
++        return torch.where(mask.unsqueeze(-1), marginals, zero_level)
++
++    def neg_log_likelihood(self, emissions, tags, mask):
++        mask = self._normalize_mask(mask, emissions)
++        tags = tags.to(device=emissions.device).long()
++        _, _, log_z = self._forward_backward(emissions, mask)
++        emit_score = emissions.gather(2, tags.unsqueeze(-1)).squeeze(-1)
++        emit_score = (emit_score * mask.float()).sum(dim=1)
++        transition_score = self.transitions[tags[:, :-1], tags[:, 1:]]
++        transition_mask = (mask[:, :-1] & mask[:, 1:]).float()
++        transition_score = (transition_score * transition_mask).sum(dim=1)
++        return (log_z - emit_score - transition_score).mean()
+@@ -206,0 +264 @@
++            level_attention_mask=attention_mask,
+@@ -235,0 +294,22 @@
++        self.learned_level_crf = bool(getattr(config, "learned_level_crf", False))
++        self.latest_level_emissions = None
++        self.latest_level_marginals = None
++        if self.learned_level_crf:
++            self.level_vocab_size = int(getattr(config, "level_vocab_size", 14))
++            self.level_emitter = nn.Linear(config.hidden_size, self.level_vocab_size)
++            self.level_crf = LinearChainLevelCRF(self.level_vocab_size)
++            self.level_type_embeddings = nn.Embedding(self.level_vocab_size, config.hidden_size)
++            self.level_ff = nn.Sequential(nn.Linear(config.hidden_size, config.hidden_size), nn.ReLU(inplace=True))
++            self.level_layer_norm = nn.LayerNorm(config.hidden_size, eps=config.layer_norm_eps)
++            self.level_dropout = nn.Dropout(config.hidden_dropout_prob)
++
++    def build_learned_level_embedding(self, hidden_states, level_attention_mask):
++        emissions = self.level_emitter(hidden_states)
++        marginals = self.level_crf.marginals(emissions, level_attention_mask)
++        lex_embedding = torch.matmul(marginals, self.level_type_embeddings.weight)
++        lex_embedding = self.level_ff(lex_embedding)
++        lex_embedding = self.level_layer_norm(lex_embedding)
++        lex_embedding = self.level_dropout(lex_embedding)
++        self.latest_level_emissions = emissions
++        self.latest_level_marginals = marginals
++        return lex_embedding
+@@ -241,0 +322 @@
++            level_attention_mask=None,
+@@ -252,0 +334,2 @@
++        self.latest_level_emissions = None
++        self.latest_level_marginals = None
+@@ -298 +381,8 @@
+-                    hidden_states = self.word_embedding_adapter(hidden_states, word_embeddings, word_mask,lex_embedding=lex_embedding)
++                    adapter_lex_embedding = lex_embedding
++                    if self.learned_level_crf:
++                        adapter_lex_embedding = self.build_learned_level_embedding(
++                            hidden_states, level_attention_mask
++                        )
++                    hidden_states = self.word_embedding_adapter(
++                        hidden_states, word_embeddings, word_mask, lex_embedding=adapter_lex_embedding
++                    )
+@@ -314,0 +405 @@
++        self.config = config
+@@ -318 +409 @@
+-        admin_vocab_size = 6
++        admin_vocab_size = getattr(config, "admin_vocab_size", 6)
+@@ -375 +466 @@
+-        if admin_ids is not None:
++        if admin_ids is not None and not bool(getattr(self.config, "learned_level_crf", False)):
+@@ -385 +476 @@
+-        return embeddings, lex_embedding
+\ No newline at end of file
++        return embeddings, lex_embedding
+--- /dev/null
++++ b/model/output_heads_v2.py
+@@ -0,0 +1,83 @@
++"""Output-head variants for the address-joint v2 pilot (2026-09-14).
++
++Used only when a job names a head variant; the default v2 model stays
++model.model.EfficientGlobalPointerNet5, unchanged.
++- type_interaction: efficient GlobalPointer scores plus a small typed start-end term,
++  s'[t,i,j] = s[t,i,j] + sum_r w[t,r] * u[i,r] * v[j,r] on valid cells. w starts at zero,
++  so training starts exactly from the efficient GlobalPointer.
++- typed_global_pointer: the full GlobalPointer with one start/end projection per type
++  (structure control with the same encoder and head size).
++New parameters are created under a forked CPU random state seeded from the run seed, so
++the encoder, the efficient head and the data order draw the same random numbers as the
++default model.
++"""
++import torch
++from torch import nn
++
++from model.model import SinusoidalPositionEmbedding, add_mask_tril
++
++HEAD_VARIANTS = ("type_interaction", "typed_global_pointer", "span_classifier")
++EXTRA_INIT_OFFSET = 7919
++
++
++def valid_cells(mask, length, dtype, device):
++    upper = torch.triu(torch.ones(length, length, dtype=dtype, device=device))
++    if mask is None:
++        return upper[None, None]
++    m = mask.to(dtype)
++    return (upper[None] * m[:, :, None] * m[:, None, :])[:, None]
++
++
++class TypeInteractionHead(nn.Module):
++    def __init__(self, base_head, heads, hidden_size, rank):
++        super().__init__()
++        self.base = base_head
++        self.u = nn.Linear(hidden_size, rank)
++        self.v = nn.Linear(hidden_size, rank)
++        self.w = nn.Parameter(torch.zeros(heads, rank))
++
++    def forward(self, inputs, mask=None):
++        pred, logits = self.base(inputs, mask=mask)
++        extra = torch.einsum("bir,bjr,tr->btij", self.u(inputs), self.v(inputs), self.w)
++        return pred + extra * valid_cells(mask, inputs.shape[1], pred.dtype, pred.device), logits
++
++
++class TypedGlobalPointer(nn.Module):
++    def __init__(self, heads, head_size, hidden_size, RoPE=True):
++        super().__init__()
++        self.heads, self.head_size, self.RoPE = heads, head_size, RoPE
++        self.dense = nn.Linear(hidden_size, heads * head_size * 2)
++
++    def forward(self, inputs, mask=None):
++        batch, length, _ = inputs.shape
++        x = self.dense(inputs).view(batch, length, self.heads, self.head_size * 2)
++        qw, kw = x[..., ::2], x[..., 1::2]
++        if self.RoPE:
++            pos = SinusoidalPositionEmbedding(self.head_size, "zero")(inputs)
++            cos_pos = pos[..., 1::2].repeat_interleave(2, dim=-1)[:, :, None, :]
++            sin_pos = pos[..., ::2].repeat_interleave(2, dim=-1)[:, :, None, :]
++            qw2 = torch.stack([-qw[..., 1::2], qw[..., ::2]], dim=-1).reshape(qw.shape)
++            qw = qw * cos_pos + qw2 * sin_pos
++            kw2 = torch.stack([-kw[..., 1::2], kw[..., ::2]], dim=-1).reshape(kw.shape)
++            kw = kw * cos_pos + kw2 * sin_pos
++        logits = torch.einsum("bmhd,bnhd->bhmn", qw, kw) / self.head_size ** 0.5
++        return add_mask_tril(logits, mask), logits
++
++
++def build_head_variant(model, variant, categories_size, head_size, hidden_size, rank=0, seed=0):
++    """Extend or replace model.globalpointer in place (call before moving the model to a device)."""
++    if variant not in HEAD_VARIANTS:
++        raise ValueError(f"unknown head variant {variant!r}")
++    with torch.random.fork_rng(devices=[]):
++        torch.manual_seed(seed + EXTRA_INIT_OFFSET)
++        if variant == "type_interaction":
++            if rank <= 0:
++                raise ValueError("type_interaction needs a positive rank")
++            model.globalpointer = TypeInteractionHead(model.globalpointer, categories_size, hidden_size, rank)
++        elif variant == "typed_global_pointer":
++            model.globalpointer = TypedGlobalPointer(categories_size, head_size, hidden_size)
++        else:
++            # Import lazily because the classifier reuses valid_cells from this module.
++            from model.span_classifier_v2 import SpanClassifierHead
++            model.globalpointer = SpanClassifierHead(categories_size, hidden_size)
++    return model
+--- /dev/null
++++ b/model/span_classifier_v2.py
+@@ -0,0 +1,46 @@
++"""Plain span classifier control for the address-joint v2 pilot (2026-09-14).
++
++Every span (i <= j) inside the attention mask picks one of the entity types or "not an
++entity". Span representation: GELU(W_s h_i + W_e h_j + b) of width 256, then a linear
++layer to T + 1 logits (the last one means "not an entity"). Trained with softmax
++cross-entropy summed over valid cells and averaged over addresses.
++Scores returned for decoding and calibration use the GlobalPointer layout [B, T, L, L]:
++the margin of type t over the best other class (including "not an entity"), so a
++threshold of 0 is exactly arg-max decoding. Invalid cells get -1e12.
++"""
++import torch
++from torch import nn
++from torch.nn import functional as F
++
++from model.output_heads_v2 import valid_cells
++
++NEG = -1e12
++
++
++class SpanClassifierHead(nn.Module):
++    def __init__(self, heads, hidden_size, width=256):
++        super().__init__()
++        self.heads = heads
++        self.start = nn.Linear(hidden_size, width)
++        self.end = nn.Linear(hidden_size, width, bias=False)
++        self.out = nn.Linear(width, heads + 1)
++
++    def forward(self, inputs, mask=None):
++        length = inputs.shape[1]
++        hidden = F.gelu(self.start(inputs)[:, :, None, :] + self.end(inputs)[:, None, :, :])
++        logits = self.out(hidden)
++        top2 = logits.topk(2, dim=-1).values
++        other = torch.where(logits == top2[..., :1], top2[..., 1:2], top2[..., :1])
++        margin = (logits - other)[..., :-1].permute(0, 3, 1, 2)
++        valid = valid_cells(mask, length, margin.dtype, margin.device)
++        return margin * valid + NEG * (1 - valid), logits
++
++
++def span_classifier_loss(label, logits, mask):
++    """label [B, T, L, L] multi-hot gold cells; logits [B, L, L, T + 1]; mask [B, L]."""
++    batch, types, length, _ = label.shape
++    positive = label.permute(0, 2, 3, 1) > 0
++    null = torch.full(positive.shape[:-1], types, dtype=torch.long, device=label.device)
++    target = torch.where(positive.any(dim=-1), positive.float().argmax(dim=-1), null)
++    valid = valid_cells(mask, length, logits.dtype, logits.device)[:, 0] > 0
++    return F.cross_entropy(logits[valid], target[valid], reduction="sum") / batch
+--- a/train_config/config.py
++++ b/train_config/config.py
+@@ -1,0 +2 @@
++
+@@ -5,6 +5,0 @@
+-    #path
+-    parser.add_argument("--model_path", default="../../data/berts/bert-base-chinese", type=str, help="The model dir") #chinese-macbert-large   /bert-base-chinese
+-    parser.add_argument("--train_file_data", default="datasets/CADD/train.json", type=str, help="The train_file_data dir")
+-    parser.add_argument("--val_file_data", default="datasets/CADD/dev.json", type=str, help="The val_file_data dir")
+-    parser.add_argument("--test_file_data", default="datasets/CADD/test.json", type=str, help="The test_file_data dir")
+-    parser.add_argument("--label_path", default="datasets/CADD/labels.json", type=str, help="The test_file_data dir")
+@@ -12,10 +7,9 @@
+-    parser.add_argument("--model_save_path", default="result/multilabel_glob.pth", type=str, help="The saved model path")
+-    parser.add_argument("--output_dir", default="result", type=str, help="the output dir")
+-    parser.add_argument("--wandb_name", default="bert-base1", type=str, help="the wandb log name")
+-    #hyper parameter
+-    parser.add_argument("--max_seq_length", default=100, type=int, help="the max length of input sequence")#100
+-    parser.add_argument("--batch_size", default=14, type=int,  help="the training batch size")#32
+-    parser.add_argument("--eval_batch_size", default=98, type=int,  help="the evaluate batch size")
+-    parser.add_argument("--epochs", default=23, type=int, help="training epoch, only work when max_step==-1")
+-    parser.add_argument("--learning_rate", default=1.5e-5, type=float, help="The initial learning rate for Adam")
+-    parser.add_argument("--weight_decay", default=0.01, type=float, help="Weight decay if we apply some.")
++    # paths
++    parser.add_argument("--model_path", default="../../data/berts/bert-base-chinese", type=str)
++    parser.add_argument("--train_file_data", default="datasets/CADD/train.json", type=str)
++    parser.add_argument("--val_file_data", default="datasets/CADD/dev.json", type=str)
++    parser.add_argument("--test_file_data", default="datasets/CADD/test.json", type=str)
++    parser.add_argument("--label_path", default="datasets/CADD/labels.json", type=str)
++    parser.add_argument("--model_save_path", default="result/multilabel_glob.pth", type=str)
++    parser.add_argument("--output_dir", default="result", type=str)
++    parser.add_argument("--wandb_name", default="bert-base1", type=str)
+@@ -23,4 +17,7 @@
+-    #config for lebert
+-    parser.add_argument("--load_word_embed", default=True, help='是否加载预训练的词向量')#, action='store_true'
+-    parser.add_argument("--max_word_num", type=int, default=3, help="每个汉字最多融合多少个词汇信息")
+-    parser.add_argument("--max_scan_num", type=int, default=5000000, help="取预训练词向量的前max_scan_num个构造字典树")
++    # hyperparameters
++    parser.add_argument("--max_seq_length", default=100, type=int)
++    parser.add_argument("--batch_size", default=14, type=int)
++    parser.add_argument("--eval_batch_size", default=98, type=int)
++    parser.add_argument("--epochs", default=23, type=int)
++    parser.add_argument("--learning_rate", default=1.5e-5, type=float)
++    parser.add_argument("--weight_decay", default=0.01, type=float)
+@@ -28,2 +25,15 @@
+-    parser.add_argument("--pretrain_embed_path", type=str, default='./data_processing/tencent-ailab-embedding-zh-d200-v0.2.0-s/tencent-ailab-embedding-zh-d200-v0.2.0-s.txt', help='预训练词向量路径')
+-    parser.add_argument("--gazetteer_embedding_path", type=str, default='"./data_processing/gazetteer_embeddings.txt"', help='地名字典词向量路径')
++    # LEBERT / lexicon settings
++    parser.add_argument("--load_word_embed", default=True)
++    parser.add_argument("--max_word_num", type=int, default=3)
++    parser.add_argument("--max_scan_num", type=int, default=5000000)
++    parser.add_argument(
++        "--pretrain_embed_path",
++        type=str,
++        default="./data_processing/tencent-ailab-embedding-zh-d200-v0.2.0-s/"
++        "tencent-ailab-embedding-zh-d200-v0.2.0-s.txt",
++    )
++    parser.add_argument("--gazetteer_embedding_path", type=str, default="./data_processing/gazetteer_embeddings.txt")
++    parser.add_argument("--add_layer", default="0", type=str)
++    parser.add_argument("--output_path", type=str, default="result/")
++    parser.add_argument("--data_path", type=str, default="result/cmeee")
++    parser.add_argument("--overwrite", action=argparse.BooleanOptionalAction, default=True)
+@@ -31,8 +41,45 @@
+-    parser.add_argument('--add_layer', default="0", type=str, help='在bert的第几层后面融入词汇信息') #不融合词汇就是"",融合词汇就是add layer=0,1
+-    parser.add_argument("--output_path", type=str, default='result/', help='模型与预处理数据的存放位置')
+-    parser.add_argument("--data_path", type=str, default="result/cmeee", help='数据集存放路径')
+-    parser.add_argument("--overwrite", default=True, help="覆盖数据处理的结果")#, action='store_true'
+-    #modifications
+-    parser.add_argument("--with_admin", default=True, help="是否融合行政区划的切分数据")#, action='store_true'
+-    parser.add_argument("--with_gazetteer", default=True, help="是否在融合词向量时融合地名词向量")#, action='store_true'
+-    parser.add_argument("--use_optuna", default=True, help="是否使用optuna进行调优")#, action='store_true'
++    # GTBERT additions
++    parser.add_argument("--with_admin", action=argparse.BooleanOptionalAction, default=True)
++    parser.add_argument("--with_gazetteer", action=argparse.BooleanOptionalAction, default=True)
++    parser.add_argument(
++        "--model_variant",
++        choices=["gtbert", "global_pointer"],
++        default="gtbert",
++        help="gtbert = gazetteer/type adapter model; global_pointer = BERT + Efficient GlobalPointer only.",
++    )
++    parser.add_argument("--use_optuna", action=argparse.BooleanOptionalAction, default=True)
++    parser.add_argument("--admin_vocab_size", default=6, type=int)
++    parser.add_argument("--learned_level_crf", action="store_true")
++    parser.add_argument("--level_vocab_size", default=14, type=int)
++    parser.add_argument("--level_loss_weight", default=0.1, type=float)
++    parser.add_argument("--admin_invariance", action="store_true")
++    parser.add_argument(
++        "--admin_virtual_augmentation",
++        action="store_true",
++        help=(
++            "Append text-stripped admin-dropout copies as independent training "
++            "samples. Admin ids for copies are rebuilt from their stripped text."
++        ),
++    )
++    parser.add_argument("--invariance_weight", default=0.0, type=float)
++    parser.add_argument("--invariance_mode", choices=["mse"], default="mse")
++    parser.add_argument("--invariance_drop_prob", default=1.0, type=float)
++    parser.add_argument("--invariance_selection_seed", default=20260615, type=int)
++    parser.add_argument("--strip_loss_weight", default=1.0, type=float)
++    parser.add_argument("--invariance_stopgrad", action="store_true")
++    parser.add_argument("--invariance_warmup_epochs", default=0, type=int)
++    parser.add_argument("--invariance_log_path", default="", type=str)
++    parser.add_argument("--invariance_log_interval", default=50, type=int)
++    parser.add_argument(
++        "--admin_root_path",
++        default="../data/Administrative_divisions_level1_5",
++        type=str,
++        help="Administrative-name tables used only to rebuild text-derived admin ids for stripped views.",
++    )
++    parser.add_argument("--head_size", default=120, type=int)
++    parser.add_argument("--inference_max_seq_length", default=100, type=int)
++    parser.add_argument("--warmup_proportion", type=float, default=0)
++    parser.add_argument("--seed", type=int, default=1234)
++    parser.add_argument("--clip_norm", default=1.0, type=float)
++    parser.add_argument("--abPosition", default=True)
++    parser.add_argument("--rePosition", default=False)
+@@ -40,16 +87,19 @@
+-    parser.add_argument("--head_size", default=120, type=int, help="head_size") #64
+-    # parser.add_argument("--hidden_size", default=768, type=int, help="hidden_size")
+-    parser.add_argument("--inference_max_seq_length", default=100, type=int, help="the max length of inference input sequence")
+-
+-    parser.add_argument('--warmup_proportion', type=float, default=0, help='Proportion of training to perform linear learning rate warmup for,E.g., 0.1 = 10% of training.')
+-    parser.add_argument("--clip_norm", default=1.0, type=float, help="clip_norm") #0.25
+-    # clip_norm=1.0
+-
+-    parser.add_argument("--abPosition", default=True, help="abPosition")
+-    parser.add_argument("--rePosition", default=False, help="rePosition")
+-    #for distribute training
+-    parser.add_argument('--local_rank', default=0, type=int,
+-                        help='node rank for distributed training')
+-    parser.add_argument('--local-rank', default=0, type=int,
+-                        help='node rank for distributed training')
+-    return parser
+\ No newline at end of file
++    # local reproduction switches
++    parser.add_argument("--do_seg", action="store_true")
++    parser.add_argument("--ddp", action="store_true")
++    parser.add_argument("--disable_wandb", action="store_true", default=True)
++    parser.add_argument(
++        "--natural_missing_loss_weight",
++        default=1.0,
++        type=float,
++        help="Per-example loss weight for naturally missing-hierarchy training rows; 1.0 disables weighting.",
++    )
++    parser.add_argument(
++        "--train_steps_per_epoch",
++        default=0,
++        type=int,
++        help="If positive, cycle the training loader to this many optimizer steps before each dev evaluation.",
++    )
++    parser.add_argument("--local_rank", default=0, type=int)
++    parser.add_argument("--local-rank", default=0, type=int)
++    return parser

@@ -1,0 +1,5 @@
+-r requirements.txt
+torch==2.10.0
+transformers==4.42.3
+loguru==0.7.2
+tqdm==4.67.0

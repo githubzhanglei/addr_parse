@@ -1,0 +1,2 @@
+# Preserve the checksums of the protocol, patch and release files on every platform.
+* -text
