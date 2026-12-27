@@ -19,6 +19,14 @@ with no false positives. C finds 4, 4 and 5. The difference between the
 mean F1 scores is 13.3333 points. This illustrates why the program pools
 counts over texts before scoring each seed.
 
+Every system identifies the one point of interest (POI) in the example.
+The POI difference and both interval endpoints are zero. The test also
+checks a variant where C misses this POI on one seed and D adds false
+positives on a near duplicate. D scores 61.1111 and C scores 66.6667.
+The paired difference is −5.5556 points, with a stratified 95% interval
+of [−22.2222, 33.3333]. Removing the near duplicate raises the difference
+to 33.3333 points.
+
 ## Prepare local predictions
 
 Switch to the protected work folder and set `SW` and `ADDR_RESOURCES` as
@@ -109,8 +117,13 @@ before rounding either mean. The intervals condition on the fitted models.
   replacement across all components. Group sizes can differ, and the number
   of sampled texts can vary. Its original point estimates match `all`.
 
-For each analysis, `four_type` and `road` give the pooled and road-only F1.
-Read each comparator under the chosen target. Intervals are pointwise. The historical per-seed comparisons have separate settings in the protocol.
+Each analysis reports F1 for the four types combined (`four_type`), roads
+alone (`road`) and points of interest alone (`poi`). All three use the same
+draws. Keep every text in the count table, including texts without a gold
+POI, so that false positives on those texts contribute to POI F1.
+Each comparator has `target_f1`, `baseline_f1`, `difference` and `ci95`.
+The intervals are pointwise. The historical per-seed comparisons have
+separate settings in the protocol.
 
 ## Road recall by directory membership
 
@@ -166,6 +179,19 @@ python "$SW/code/group_influence.py" counts.csv agreement high
 python "$SW/code/road_errors.py" annotated.json high1234.json high2025.json high42.json
 python "$SW/code/road_errors.py" annotated.json agreement1234.json agreement2025.json agreement42.json
 ```
+
+In the first command's JSON output, `analyses.all.poi.high` gives the
+agreement student's POI F1 minus High score's POI F1 and its 95% interval.
+Read `analyses.cluster.poi.high` for the shared-name interval and
+`analyses.omit_near.poi.high` for the analysis excluding flagged texts.
+
+To compare agreement with the student trained on source labels alone
+(Section 3.1), include that student's predictions for all three seeds
+in the same count table under the name `source_only`. Keep the target
+`agreement` and use the first command above. Read `analyses.all.poi.source_only`
+for the change in POI F1 and its interval. This contrast requires predictions
+from the source-only student, not the source parser. The public example uses
+synthetic counts and cannot reproduce the hotline scores.
 
 The second command removes each shared-name group in turn and returns the
 range of paired differences and the result without the largest group.

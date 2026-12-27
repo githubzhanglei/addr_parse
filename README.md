@@ -9,9 +9,9 @@ Training this student requires labeled public addresses, unlabeled local texts
 and the local road list. Inference uses one trained student and public resources.
 See [Agreement.md](Agreement.md) for the main method and controls.
 
-## Software release 1.0.1
+## Software release 1.0.2
 
-[Download the paper version](https://github.com/githubzhanglei/addr_parse/releases/tag/v1.0.1).
+[Download the paper version](https://github.com/githubzhanglei/addr_parse/releases/tag/v1.0.2).
 The release includes the training and evaluation scripts, the original evaluation
 plan and its [English guide](protocol/English_guide.md). The file
 `release_manifest.json` lists checksums for the distributed files.
@@ -22,10 +22,10 @@ records, the local road list and separately obtained model resources. We exclude
 the municipal inputs, per-record study outputs and trained weights from this release.
 Keep real inputs and intermediate results outside the repository.
 [Analysis.md](Analysis.md#guide-to-the-study-tables) maps the scripts to Tables S1–S7.
-The [previous version](https://github.com/githubzhanglei/addr_parse/releases/tag/v1.0.0)
-used the earlier manuscript title. This maintenance release adds a worked
-comparison, repairs cache preparation and checks pool coverage. The study
-results and archived protocol remain unchanged.
+Version 1.0.2 adds separate F1 differences and paired 95% intervals for
+points of interest (POIs). It uses the same counts and bootstrap draws as
+the four-type and road comparisons in
+[version 1.0.1](https://github.com/githubzhanglei/addr_parse/releases/tag/v1.0.1).
 
 ## Run the offline example
 
@@ -140,7 +140,8 @@ files already tracked or deliberately added.
 - `code/evaluate.py`: simple exact span scoring and single-pair bootstrap.
 - `code/matched_lookup.py`: preparation of matched training labels and application of inference lookup.
 - `code/span_counts.py`: four-type counts from decoded, mapped predictions.
-- `code/paired_sensitivity.py`: paired, seed-averaged analysis. See [the analysis guide](Analysis.md).
+- `code/paired_sensitivity.py` reports paired F1 differences for the four types
+  combined, roads alone and POIs alone. See [the analysis guide](Analysis.md).
 - `code/build_public11.py`: eleven-type conversion of locally prepared public data.
 - `code/*` helper modules: import dependencies needed by the above paths.
 - `patches/`: changes to upstream GTBERT-Pointer source; upstream code is acquired
@@ -196,7 +197,7 @@ For each public corpus, the upstream processor matches words in the **input
 texts** of its training, development and test splits to build the lexicon.
 Public test labels play no part in word selection. No hotline texts enter the
 public lexicon. Keeping the original vocabulary order matters for checkpoint
-compatibility. On a fresh build v1.0.1 sets NumPy's seed to 1234 for each
+compatibility. On a fresh build the script sets NumPy's seed to 1234 for each
 corpus. Historically, the [PAD] and [UNK] rows were initialized without a
 fixed seed. Other vectors and both vocabularies matched the archived resources
 in our check. A new training run may produce different weights.

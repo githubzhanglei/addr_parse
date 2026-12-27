@@ -18,8 +18,8 @@
     },
     {
       "path": "Analysis.md",
-      "sha256": "cebda0f97dd84d41db9d6a0e7ea911a743fba535942043a30381782093a51dd4",
-      "bytes": 17432
+      "sha256": "6ae9f2f63337dacc9bba5af13f42492172018f5731477d0850680f0c61958c85",
+      "bytes": 18918
     },
     {
       "path": "LICENSE",
@@ -28,8 +28,8 @@
     },
     {
       "path": "README.md",
-      "sha256": "ef5cf284ad6f42e529b2dca3e3a2f02d97afceab78fa7bff00934f7a683e94be",
-      "bytes": 21005
+      "sha256": "0937ee0ad5eea27b9d078f699341351593fe23f780dcc93ec288b25ecb8ae480",
+      "bytes": 21047
     },
     {
       "path": "THIRD_PARTY_NOTICES.md",
@@ -138,8 +138,8 @@
     },
     {
       "path": "code/paired_sensitivity.py",
-      "sha256": "e2e4ffddc7571f8b8823ed76bbe96e991735dd7b62f582c7547798ddc8ba052f",
-      "bytes": 4492
+      "sha256": "29a316c53521ff14178eeafb32a9cf28f7c2259d09a507008affa142a052bd4f",
+      "bytes": 5040
     },
     {
       "path": "code/parse_hotline_spans.py",
@@ -278,8 +278,8 @@
     },
     {
       "path": "examples/paired_expected.json",
-      "sha256": "76f0993f52887f1fa74ffb7e6ea6d1a2c1b4b8130e04a363306ddc41de65652f",
-      "bytes": 3601
+      "sha256": "83cbffc758de19bb47399175c358201a9e42ac19c9928a3790cdf7bc94f96c02",
+      "bytes": 4837
     },
     {
       "path": "examples/sample_recall.csv",
@@ -338,8 +338,8 @@
     },
     {
       "path": "tests/test_paired.py",
-      "sha256": "e2e62bf5edf3195209bfab74f90d2692edc671bb81cb45b4311e7696770b874e",
-      "bytes": 5572
+      "sha256": "3c8b8d09fc7aec645d7506d62c2c41b485c2bd64ed7682979c79ba660be1995d",
+      "bytes": 7375
     },
     {
       "path": "tests/test_release.py",
@@ -352,5 +352,5 @@
       "bytes": 2357
     }
   ],
-  "version": "1.0.1"
+  "version": "1.0.2"
 }

@@ -1,4 +1,7 @@
-"""Paired, within-stratum and shared-name cluster bootstrap for exact span micro-F1.
+"""Paired bootstrap intervals for four-type, road and point of interest (POI) F1.
+
+Each analysis reports the target minus each comparator in F1 points. All
+metrics, systems and fitted seeds share the same draws within an analysis.
 
 One evaluation set per CSV. Supply every item x system x seed x type, including
 zero counts. Counts must refer to identical gold labels. A cluster is a connected
@@ -55,7 +58,10 @@ def analyze(models, seeds, meta, counts, target='D', seed=20261123, draws=2000):
         raise ValueError('Check target or number of bootstrap draws')
     j = models.index(target)
     # Axes: item, metric, model, fitted seed, count.
-    x = np.stack([counts.sum(axis=3),counts[:,:,:,0,:]],axis=1)
+    metrics = {'four_type': counts.sum(axis=3),
+               'road': counts[:, :, :, TYPES.index('road'), :],
+               'poi': counts[:, :, :, TYPES.index('poi'), :]}
+    x = np.stack(list(metrics.values()),axis=1)
     strata, cluster, near = map(np.asarray,zip(*meta))
     groups, inv, sizes = np.unique(cluster,return_inverse=True,return_counts=True)
     grouped = np.zeros((len(groups),)+x.shape[1:])
@@ -70,7 +76,7 @@ def analyze(models, seeds, meta, counts, target='D', seed=20261123, draws=2000):
         obs = f1(xx.sum(axis=0))
         reps = resample(xx,ss,draws,seed)
         result = out['analyses'][method] = {}
-        for k,metric in enumerate(('four_type','road')):
+        for k,metric in enumerate(metrics):
             block = result[metric] = {}
             for l,m in enumerate(models):
                 if l==j:
@@ -82,11 +88,12 @@ def analyze(models, seeds, meta, counts, target='D', seed=20261123, draws=2000):
 
 
 if __name__=='__main__':
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('csv')
-    p.add_argument('--target',default='D')
-    p.add_argument('--seed',type=int,default=20261123)
-    p.add_argument('--draws',type=int,default=2000)
+    p = argparse.ArgumentParser(description=__doc__,
+                                formatter_class=argparse.ArgumentDefaultsHelpFormatter)
+    p.add_argument('csv',help='complete count table from span_counts.py')
+    p.add_argument('--target',default='D',help='system compared against all other systems')
+    p.add_argument('--seed',type=int,default=20261123,help='bootstrap random seed')
+    p.add_argument('--draws',type=int,default=2000,help='bootstrap draws per analysis')
     args = p.parse_args()
     with open(args.csv,encoding='utf-8-sig',newline='') as f:
         data = read_rows(csv.DictReader(f))

@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 CODE = ROOT / "code"
 EX = ROOT / "examples"
 sys.path.insert(0, str(CODE))
-from paired_sensitivity import read_rows
+from paired_sensitivity import analyze, read_rows
 
 
 def call(name, *args):
@@ -72,12 +72,48 @@ def check_counts(tmp):
     assert np.isclose(v["difference"], 40/3)
     assert a["omit_near"]["road"]["lookup"] == a["omit_near"]["road"]["C"]
     assert a["cluster"]["four_type"]["C"]["difference"] == v["difference"]
+    for metrics in a.values():
+        assert set(metrics) == {"four_type", "road", "poi"}
+        assert metrics["poi"]["C"] == dict(target_f1=100, baseline_f1=100,
+                                           difference=0, ci95=[0, 0])
     expected = json.loads((EX / "paired_expected.json").read_text())
     for method, metrics in expected["analyses"].items():
         for metric, controls in metrics.items():
             for control, fields in controls.items():
                 for k, value in fields.items():
                     np.testing.assert_allclose(a[method][metric][control][k], value, atol=1e-9)
+    check_poi(rows)
+
+
+def check_poi(rows):
+    # C misses the only POI on seed 42. D adds one, one and two false
+    # positives on item 0, which shares a cluster with the true POI on item 2.
+    for r in rows:
+        if r["type"] != "poi":
+            continue
+        if (r["system"], r["item"], r["seed"]) == ("C", "2", "42"):
+            r.update(tp=0, pred=0)
+        if (r["system"], r["item"]) == ("D", "0"):
+            r.update(pred=2 if r["seed"] == "42" else 1)
+    data = read_rows(rows)
+    a = analyze(*data)["analyses"]
+    target = (200/3 + 200/3 + 50) / 3
+    baseline = 200/3
+    delta = target - baseline
+    # The lowest stratified difference draws item 0 twice and item 2 once.
+    low = (50 + 50 + 100/3) / 3 - baseline
+    # Omitting near duplicates removes item 0. A cluster draw either keeps
+    # the two items together or scores both systems at zero for absent POIs.
+    for method, score, interval in [("all", target, [low, 100/3]),
+                                    ("omit_near", 100, [0, 100/3]),
+                                    ("cluster", target, [delta, 0])]:
+        v = a[method]["poi"]["C"]
+        np.testing.assert_allclose([v["target_f1"], v["baseline_f1"], v["difference"]],
+                                   [score, baseline, score - baseline], atol=1e-9)
+        np.testing.assert_allclose(v["ci95"], interval, atol=1e-9)
+    rev = analyze(*data, target="C")["analyses"]["all"]["poi"]["D"]
+    np.testing.assert_allclose(rev["difference"], -delta)
+    np.testing.assert_allclose(rev["ci95"], [-100/3, -low])
 
 
 def check_lookup(tmp):
