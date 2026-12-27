@@ -1,0 +1,186 @@
+{
+  "choices": {
+    "shared": {
+      "list": [
+        [
+          0,
+          3
+        ]
+      ],
+      "parser": [
+        [
+          0,
+          3
+        ]
+      ],
+      "agreement": [
+        [
+          0,
+          3
+        ]
+      ],
+      "high": [
+        [
+          0,
+          3
+        ]
+      ]
+    },
+    "short": {
+      "list": [
+        [
+          0,
+          4
+        ]
+      ],
+      "parser": [
+        [
+          0,
+          3
+        ]
+      ],
+      "agreement": [],
+      "high": [
+        [
+          0,
+          3
+        ]
+      ]
+    },
+    "unlisted": {
+      "list": [],
+      "parser": [
+        [
+          1,
+          4
+        ]
+      ],
+      "agreement": [],
+      "high": [
+        [
+          1,
+          4
+        ]
+      ]
+    },
+    "lower": {
+      "list": [
+        [
+          0,
+          3
+        ]
+      ],
+      "parser": [
+        [
+          0,
+          3
+        ]
+      ],
+      "agreement": [
+        [
+          0,
+          3
+        ]
+      ],
+      "high": []
+    },
+    "offset": {
+      "list": [
+        [
+          2,
+          5
+        ]
+      ],
+      "parser": [
+        [
+          2,
+          5
+        ]
+      ],
+      "agreement": [
+        [
+          2,
+          5
+        ]
+      ],
+      "high": []
+    },
+    "list_only": {
+      "list": [
+        [
+          0,
+          3
+        ]
+      ],
+      "parser": [],
+      "agreement": [],
+      "high": []
+    },
+    "occupied": {
+      "list": [],
+      "parser": [],
+      "agreement": [],
+      "high": []
+    }
+  },
+  "source_retained": 2,
+  "agreement": {
+    "n": 3,
+    "correct": 3,
+    "errors": {}
+  },
+  "matched": {
+    "high": {
+      "n": 3,
+      "correct": 2,
+      "errors": {
+        "road_boundary": 1
+      }
+    },
+    "both": {
+      "n": 1,
+      "correct": 1,
+      "errors": {}
+    },
+    "agreement_only": {
+      "n": 2,
+      "correct": 2,
+      "errors": {}
+    },
+    "high_only": {
+      "n": 2,
+      "correct": 1,
+      "errors": {
+        "road_boundary": 1
+      }
+    }
+  },
+  "errors": {
+    "agreement": {
+      "wrong_type_exact": 0,
+      "road_boundary": 0,
+      "poi_overlap": 0,
+      "other_overlap": 0,
+      "no_overlap": 0,
+      "four_tp": 5,
+      "four_fp": 0,
+      "four_fn": 3,
+      "road_tp": 3,
+      "road_fp": 0,
+      "road_fn": 3
+    },
+    "high": {
+      "wrong_type_exact": 0,
+      "road_boundary": 1,
+      "poi_overlap": 0,
+      "other_overlap": 0,
+      "no_overlap": 0,
+      "four_tp": 4,
+      "four_fp": 1,
+      "four_fn": 4,
+      "road_tp": 2,
+      "road_fp": 1,
+      "road_fn": 4
+    }
+  }
+}

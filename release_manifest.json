@@ -8,18 +8,18 @@
     },
     {
       "path": ".gitignore",
-      "sha256": "6241dda9c216347986a23bd4a1f75a1443e0b0dd9338a777202a552cb568f034",
-      "bytes": 196
+      "sha256": "85562db4c1c73320063d84d7d288e07ea09c954de58405104069e006d081404d",
+      "bytes": 877
     },
     {
       "path": "Agreement.md",
-      "sha256": "075062124c8859f1ee97b8ab21bd0fb858fbe905e7e1265309c88582fbf96654",
-      "bytes": 6065
+      "sha256": "77012d65176444c31833f0f9aa92efa596c9b88587c904d0ff3a901e60bd2887",
+      "bytes": 6898
     },
     {
       "path": "Analysis.md",
-      "sha256": "9eeb003e8a6c187677121731e152a446c9865a4a8a62acbf0290b66652ad6278",
-      "bytes": 13155
+      "sha256": "cebda0f97dd84d41db9d6a0e7ea911a743fba535942043a30381782093a51dd4",
+      "bytes": 17432
     },
     {
       "path": "LICENSE",
@@ -28,8 +28,8 @@
     },
     {
       "path": "README.md",
-      "sha256": "25b72c5185b7de4af986c4a41d5a4167433664ae160c855494f615ae4136ae9e",
-      "bytes": 16041
+      "sha256": "ef5cf284ad6f42e529b2dca3e3a2f02d97afceab78fa7bff00934f7a683e94be",
+      "bytes": 21005
     },
     {
       "path": "THIRD_PARTY_NOTICES.md",
@@ -58,8 +58,8 @@
     },
     {
       "path": "code/build_public_caches.py",
-      "sha256": "30993a142b178927208f47d6605ecf954c353c7cdb9717ba8ef516e2f4a0b619",
-      "bytes": 758
+      "sha256": "710f9dea70a992c11751456df45cfa92267c546a965d8e0d1147763d0a349ea8",
+      "bytes": 1616
     },
     {
       "path": "code/check_additions.py",
@@ -70,6 +70,11 @@
       "path": "code/decode_archive.py",
       "sha256": "a53788e1e87ea5bfb52917d77467795dbb513f7bf22e63af8437434c683978e7",
       "bytes": 718
+    },
+    {
+      "path": "code/demo_agreement.py",
+      "sha256": "c77137bb57698223af05e7200760af519de570a13693089d511a60895c327b92",
+      "bytes": 2672
     },
     {
       "path": "code/diagnose_agreement.py",
@@ -93,8 +98,8 @@
     },
     {
       "path": "code/evaluate.py",
-      "sha256": "fa7d1e8e0e638bc361985acd8f764f84bcf05df6c2e6fd18e3365d2680f01382",
-      "bytes": 1390
+      "sha256": "5dfbb40567803407bd7da6efa310267248361684947c98e8e838b70bb8770d5a",
+      "bytes": 1614
     },
     {
       "path": "code/group_influence.py",
@@ -108,8 +113,8 @@
     },
     {
       "path": "code/joint_labels.py",
-      "sha256": "f6c8133affb954f97fdba789bfccb8096e82a881be5807f7037153c466c17ddc",
-      "bytes": 4857
+      "sha256": "c399072b3203d4a3197c5e49f385ff6c89208041a649d09bca5f64127a8463c7",
+      "bytes": 4988
     },
     {
       "path": "code/local_groups.py",
@@ -142,6 +147,11 @@
       "bytes": 6446
     },
     {
+      "path": "code/pool_keys.py",
+      "sha256": "38a9500b79458af352623f6f940d40d8dfc4e33a1a77f0c594d6070c18188486",
+      "bytes": 1530
+    },
+    {
       "path": "code/prepare_gtbert_text_admin5_20260614.py",
       "sha256": "4bd79e6e0e7abef3f8c5fbdfdec496b322915a0485598647da3ba55a46d590c5",
       "bytes": 1532
@@ -172,6 +182,11 @@
       "bytes": 1289
     },
     {
+      "path": "code/score_runs.py",
+      "sha256": "c06aa02c0147bde343f3bda63553bd58c0333d0e697a8c998b32b415d73b8c11",
+      "bytes": 2802
+    },
+    {
       "path": "code/selection_audit.py",
       "sha256": "d3b210d7952e8094885c2be82249d2be2e64595bde9bbc887bde7325de063f75",
       "bytes": 5431
@@ -193,8 +208,8 @@
     },
     {
       "path": "code/stepC_train.py",
-      "sha256": "4cdb8919df5322425ac4f72a899330dda3cbba74957466633081b3ba8447043d",
-      "bytes": 21864
+      "sha256": "a3e5d2d5cdb0e42e23453bddd299f70548b26599c159717ed16cad822de5acf9",
+      "bytes": 21538
     },
     {
       "path": "code/teacher_train_core.py",
@@ -210,6 +225,16 @@
       "path": "code/unlisted_recall.py",
       "sha256": "5b2ed45860e222a146345ed6640bf6f8a38e87e1fc7f8aea6fa4c6de85afd612",
       "bytes": 2389
+    },
+    {
+      "path": "examples/agreement_demo.json",
+      "sha256": "2e12ada48b9a233373417f933d0bd6a665d319f0765d8f42636cd8e7caa96b66",
+      "bytes": 938
+    },
+    {
+      "path": "examples/agreement_expected.json",
+      "sha256": "c50c8180ab3274bb71f0fc347cd6e72408a7eabe4bdeb4614bb00201913fc897",
+      "bytes": 2616
     },
     {
       "path": "examples/calibration.json",
@@ -317,9 +342,15 @@
       "bytes": 5572
     },
     {
+      "path": "tests/test_release.py",
+      "sha256": "a8e658533d579e52082c19ec6060515cbc03cf3a5f75b366cc8baa19b331c8e3",
+      "bytes": 3739
+    },
+    {
       "path": "tests/test_score_control.py",
       "sha256": "a1b68004bbb4f71c0b4efcc96da8ae711a61212edc4e443d54405f455a704e3c",
       "bytes": 2357
     }
-  ]
+  ],
+  "version": "1.0.1"
 }

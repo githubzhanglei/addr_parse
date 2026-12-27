@@ -1,0 +1,12 @@
+{
+  "roads": ["星铃东路", "云砚街", "羽灯路", "霜弦路", "桃符巷", "瓷月街"],
+  "cases": [
+    {"id":"shared", "text":"云砚街旁有星塔", "source":[["poi",5,7]], "scores":[["road",0,3,4.8]], "gold":[["poi",5,7],["road",0,3]]},
+    {"id":"short", "text":"星铃东路积水", "source":[], "scores":[["road",0,3,4.6]], "gold":[["road",0,4]]},
+    {"id":"unlisted", "text":"到银穗巷看看", "source":[], "scores":[["road",1,4,4.2]], "gold":[["road",1,4]]},
+    {"id":"lower", "text":"羽灯路不通", "source":[], "scores":[["road",0,3,2.5]], "gold":[["road",0,3]]},
+    {"id":"offset", "text":"请去霜弦路", "source":[], "scores":[["road",2,5,1.5]], "gold":[["road",2,5]]},
+    {"id":"list_only", "text":"桃符巷施工", "source":[], "scores":[], "gold":[["road",0,3]]},
+    {"id":"occupied", "text":"瓷月街剧院门口", "source":[["poi",0,5]], "scores":[["road",0,3,5.0]], "gold":[["poi",0,5]]}
+  ]
+}

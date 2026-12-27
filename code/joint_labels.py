@@ -65,15 +65,18 @@ def build(source, directory, original, out, counts_fn=None, seeds=(1234,2025,42)
         raise ValueError('The paper matched all agreed additions. Define a new target for non-encodable agreement labels.')
     out.mkdir(parents=True,exist_ok=False)
     stats = {}
-    def emit(name,items):
-        dump(out/(name+'.json'),dict(labels=split(items,True)))
+    def describe(name,items):
         info = stats[name] = dict(added=len(items),shared=len(items&agreed),texts=len({k for k,x in items}))
         if counts is not None:
             info.update(encoded=len(items&counts.keys()),window_cells=sum(counts.get(x,0) for x in items))
+            info['encoded_texts'] = len({k for k, x in items if counts.get((k, x), 0)})
+    def emit(name,items):
+        dump(out/(name+'.json'),dict(labels=split(items,True)))
+        describe(name,items)
     emit('agreement',agreed)
     emit('model',m)
     dump(out/'ignore.json',dict(spans=split(d^m)))
-    stats['directory'] = dict(added=len(d))
+    describe('directory',d)
     stats['disagreement'] = dict(directory_only=len(d-m),model_only=len(m-d))
     for seed in seeds:
         for code,pool in [('RD',d),('RM',m)]:

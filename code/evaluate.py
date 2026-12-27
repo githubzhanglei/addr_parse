@@ -14,11 +14,14 @@ def paired_bootstrap(rows,seed=20261020,replicates=2000):
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--input',required=True)
+    ap.add_argument('--seed',type=int,default=20261020,help='Paired text resampling seed (B minus A)')
+    ap.add_argument('--draws',type=int,default=2000)
     a=ap.parse_args()
+    if a.draws<1: ap.error('Draws must be positive')
     rows=json.loads(Path(a.input).read_text(encoding='utf-8'))
     if not rows: raise ValueError('Evaluation input is empty')
     out=score([(set(map(tuple,r['gold'])),set(map(tuple,r['prediction']))) for r in rows])
     if all('prediction_a' in r and 'prediction_b' in r for r in rows):
-        out['paired_bootstrap']=paired_bootstrap(rows)
+        out['paired_bootstrap']=paired_bootstrap(rows,a.seed,a.draws)
     print(json.dumps(out))
 if __name__=='__main__':main()

@@ -32,7 +32,8 @@ if a.ignore:
     if a.arm != "c2":
         ap.error("--ignore requires --arm c2")
     from masked_loss import masked_global_pointer_crossentropy
-payload = json.loads(a.payload.read_text(encoding="utf-8"))
+from pool_keys import read_json, validate, short
+payload = read_json(a.payload)
 for _row in payload.get("dev",[]):
     _row["gold"] = {tuple(s) for s in _row["gold"]}
 enable_upstream()
@@ -227,27 +228,28 @@ if a.infer:
         json.dump(dict(windows_skipped=skipped,pred=decode(scores)),stream)
     sys.exit(0)
 
-weak = json.loads(Path(a.pool).read_text(encoding="utf-8"))["items"]
-weak = [it for it in weak if it["id"] in payload["train"]]
-hot, hst = [], Counter()
+weak = read_json(a.pool)["items"]
+lab = read_json(a.labels)["labels"] if a.arm in ("c2", "soft") else None
+if a.arm in ("c2", "soft") and not isinstance(lab, dict):
+    raise ValueError("Expected a label dictionary")
+coverage = validate(payload["train"], weak, lab, report=log)
+hot, hst = [], Counter(windows_unstable=0)
 IGNORE = None
 ign_key = lambda it: hashlib.sha1(it["id"].encode("utf-8")).hexdigest()[:10]
 if a.ignore:
-    _ig = json.loads(Path(a.ignore).read_text(encoding="utf-8"))["spans"]
+    _ig = read_json(a.ignore)["spans"]
     IGNORE = {k: [(t, int(s), int(e)) for t, s, e in v] for k, v in _ig.items()}
 
 if a.arm != "base":
     pseudo = {}
     if a.arm == "st":
         texts = [payload["train"][it["id"]] for it in weak]
-        raw, _skip = predict_windows(texts)
+        raw, hst["self_windows_skipped"] = predict_windows(texts)
         pseudo = {it["id"]: to_annotation(r, IDENT) for it, r in zip(weak, raw)}
         hst["pseudo_spans"] = sum(len(v) for v in pseudo.values())
         log(f"self-training labels: {hst['pseudo_spans']} spans on {len(texts)} texts")
     if a.arm in ("c2", "soft"):  # same windows as st; the labels come from the file (soft: [type, start, end, q])
-        lab = json.loads(Path(a.labels).read_text(encoding="utf-8"))["labels"]
-        key = lambda it: hashlib.sha1(it["id"].encode("utf-8")).hexdigest()[:10]
-        weak = [it for it in weak if key(it) in lab]  # a label file may cover only part of the pool
+        key = lambda it: short(it["id"])
         if IGNORE is not None and IGNORE.keys()!=lab.keys():
             raise ValueError("Mask and label keys differ")
         pseudo = {it["id"]: {tuple(x[:3]): (float(x[3]) if a.arm == "soft" else 1.0) for x in lab[key(it)]} for it in weak}
@@ -381,12 +383,13 @@ if a.save_model:
     torch.save(model.state_dict(), OUT / f"model_{a.arm}.pth")
 if a.predict_pool:  # scores for every pool text above -3; hashed ids, no text written
     ids = list(payload["train"])
-    raw, _skip = predict_windows([payload["train"][i] for i in ids], thr=-3.0)
+    raw, hst["pool_windows_skipped"] = predict_windows([payload["train"][i] for i in ids], thr=-3.0)
+    log("pool windows skipped:", hst["pool_windows_skipped"])
     (OUT / f"poolscores_{a.arm}.json").write_text(json.dumps(
         {hashlib.sha1(i.encode("utf-8")).hexdigest()[:10]: sorted([*k, round(v, 4)] for k, v in r.items())
          for i, r in zip(ids, raw)}), encoding="utf-8")
 res = {"arm": a.arm, "epochs": EPOCHS, "steps_per_epoch": steps, "lr": a.lr, "lam": a.lam, "seed": a.seed,
-       "smoke": a.smoke, "history": history, "best_epoch": best[1], "hotline_windows": dict(hst),
+       "smoke": a.smoke, "history": history, "best_epoch": best[1], "pool_coverage": coverage, "hotline_windows": dict(hst),
        "public_dev_f1": round(eval_public(), 3), "hotline_dev": eval_hotline() if payload.get("dev") else None, "seconds": round(time.time() - t0, 1)}
 (OUT / f"result_{a.arm}.json").write_text(json.dumps(res, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 log(f"Finished. Public development F1 {res['public_dev_f1']:.3f}")

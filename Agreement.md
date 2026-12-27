@@ -1,5 +1,9 @@
 # Agreement on road name boundaries
 
+For the worked example, run `python code/demo_agreement.py` from the
+extracted archive. The remaining commands use the **external work folder**
+and `SW` and `ADDR_RESOURCES` from [README.md](README.md).
+
 Use the resource and public training steps in README.md through the creation
 of P.json and PK.json. P holds the source predictions and PK adds eligible
 directory matches. The base training command uses `--predict_pool` to export
@@ -10,9 +14,18 @@ annotations separate. Use new output directories for each run.
 ## Build labels and train one student
 
 ```sh
-python code/joint_labels.py --source local_labels/P.json --directory local_labels/PK.json --pool-scores local_runs/base/poolscores_base.json --payload local_payload.json --out joint
-python code/stepC_train.py --arm c2 --payload local_payload.json --pool resources/weak_pool.json --labels joint/agreement.json --init local_runs/base/model_base.pth --epochs 2 --lr 1e-5 --seed 1234 --save_model --out local_runs/agreement1234
+python "$SW/code/joint_labels.py" --source local_labels/P.json --directory local_labels/PK.json --pool-scores local_runs/base/poolscores_base.json --payload local_payload.json --out joint
+python "$SW/code/stepC_train.py" --arm c2 --payload local_payload.json --pool weak_pool.json --labels joint/agreement.json --init local_runs/base/model_base.pth --epochs 2 --lr 1e-5 --seed 1234 --save_model --out local_runs/agreement1234
 ```
+
+Read `joint/counts.json` for Table S2. For each rule, including `directory`
+(all list matches), `added` counts proposed additions and `texts` counts
+their distinct texts before token alignment. With `--payload`, `encoded`
+counts spans with at least one valid window, `encoded_texts` counts the
+texts retaining such spans and `window_cells` counts all aligned occurrences
+including repeats. The score control reports its own counts on stdout.
+For another corpus replace 2691 below with the number of agreed additions.
+If no spans agree, the program stops. Use the offline demo to test the rule.
 
 Use seeds 1234, 2025 and 42 separately with the same starting weights and
 training pool order. The student uses the final epoch. The directory rule
@@ -56,8 +69,8 @@ The study used 2,691 additions from 3,426 candidates. For another pool,
 replace 2691 with the agreement count in joint/counts.json.
 
 ```sh
-python code/high_score.py --source local_labels/P.json --scores local_runs/base/poolscores_base.json --count 2691 --payload local_payload.json --output joint/high_score.json
-python code/stepC_train.py --arm c2 --payload local_payload.json --pool resources/weak_pool.json --labels joint/high_score.json --init local_runs/base/model_base.pth --epochs 2 --lr 1e-5 --seed 1234 --save_model --out local_runs/high1234
+python "$SW/code/high_score.py" --source local_labels/P.json --scores local_runs/base/poolscores_base.json --count 2691 --payload local_payload.json --output joint/high_score.json
+python "$SW/code/stepC_train.py" --arm c2 --payload local_payload.json --pool weak_pool.json --labels joint/high_score.json --init local_runs/base/model_base.pth --epochs 2 --lr 1e-5 --seed 1234 --save_model --out local_runs/high1234
 ```
 
 Reuse this single label file for seeds 2025 and 42. Rank individual occurrences
@@ -79,7 +92,7 @@ or calibration file is required. Keep the public tokenizer, model config,
 lexical caches and administrative tables prepared as in README.md.
 
 ```sh
-python code/stepC_train.py --arm c2 --infer --init local_runs/agreement1234/model_c2.pth --payload queries.json --out answers
+python "$SW/code/stepC_train.py" --arm c2 --infer --init local_runs/agreement1234/model_c2.pth --payload queries.json --out answers
 ```
 
 answers/predictions.json uses the study's four-decimal score convention.
@@ -94,9 +107,9 @@ For this comparator, export the same queries as queries.jsonl with each
 command requires access to the actual local directory.
 
 ```sh
-python code/parse_hotline_spans.py --input queries.jsonl --roads examples/empty_roads.json --output source_eval.jsonl --device cpu
-python code/stepC_train.py --arm c2 --infer --init local_runs/base/model_base.pth --payload queries.json --out base_answers
-python code/direct_agreement.py --payload queries.json --source source_eval.jsonl --model base_answers/predictions.json --roads local_roads.json --output direct.json
+python "$SW/code/parse_hotline_spans.py" --input queries.jsonl --roads "$SW/examples/empty_roads.json" --output source_eval.jsonl --device cpu
+python "$SW/code/stepC_train.py" --arm c2 --infer --init local_runs/base/model_base.pth --payload queries.json --out base_answers
+python "$SW/code/direct_agreement.py" --payload queries.json --source source_eval.jsonl --model base_answers/predictions.json --roads local_roads.json --output direct.json
 ```
 
 See [Analysis.md](Analysis.md) for scoring and paired uncertainty intervals.

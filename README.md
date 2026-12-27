@@ -1,4 +1,5 @@
-# Database-guided distillation for colloquial Chinese address parsing through agreement on road name boundaries
+# Preserving road name recognition in Chinese hotline address parsing with database-guided distillation
+
 
 The source parser supplies the initial labels. A municipal road list and a second
 parser (M0) independently propose additions in gaps. The student learns from
@@ -8,9 +9,9 @@ Training this student requires labeled public addresses, unlabeled local texts
 and the local road list. Inference uses one trained student and public resources.
 See [Agreement.md](Agreement.md) for the main method and controls.
 
-## Software release 1.0.0
+## Software release 1.0.1
 
-[Download the paper version](https://github.com/githubzhanglei/addr_parse/releases/tag/v1.0.0).
+[Download the paper version](https://github.com/githubzhanglei/addr_parse/releases/tag/v1.0.1).
 The release includes the training and evaluation scripts, the original evaluation
 plan and its [English guide](protocol/English_guide.md). The file
 `release_manifest.json` lists checksums for the distributed files.
@@ -20,6 +21,11 @@ after installing NumPy. Reproducing the study also requires restricted municipal
 records, the local road list and separately obtained model resources. We exclude
 the municipal inputs, per-record study outputs and trained weights from this release.
 Keep real inputs and intermediate results outside the repository.
+[Analysis.md](Analysis.md#guide-to-the-study-tables) maps the scripts to Tables S1–S7.
+The [previous version](https://github.com/githubzhanglei/addr_parse/releases/tag/v1.0.0)
+used the earlier manuscript title. This maintenance release adds a worked
+comparison, repairs cache preparation and checks pool coverage. The study
+results and archived protocol remain unchanged.
 
 ## Run the offline example
 
@@ -29,6 +35,8 @@ Use Python 3.11. Run the following commands from this directory.
 python -m venv .venv
 # Activate .venv using your operating system's command.
 python -m pip install -r requirements.txt
+python tests/test_release.py
+python code/demo_agreement.py
 python tests/test_joint.py
 python tests/test_score_control.py
 python tests/test_diagnostics.py
@@ -46,9 +54,74 @@ and thirty road names were invented from scratch. The fixture labels only cover
 their fictional roads. This check does not load a neural model, train a student,
 or reproduce a scientific evaluation.
 
-The joint example also checks agreement, boundary conflicts, disagreement masks,
+The smaller joint unit test also checks agreement, boundary conflicts, disagreement masks,
 deterministic sampling and direct inference. After installing the model dependencies,
 run `python tests/test_mask.py` for a CPU gradient check.
+
+## Joint labeling in seven fictional reports
+
+After the offline checks above, run `python code/demo_agreement.py` from any
+extracted copy. The script uses the same matching, decoding, label generation,
+score ranking and error counting functions as the study. It compares its output
+with [the expected JSON](examples/agreement_expected.json) and prints
+`AGREEMENT_DEMO_OK`. No weights, private inputs or network access are needed.
+
+[The input](examples/agreement_demo.json) gives the road list, text, source
+labels and fixed M0 scores. Positions count Unicode characters from zero and
+exclude the end position. For each report the script keeps all source labels,
+fills gaps independently from the list and from M0, and takes exact matches
+between the additions. It ranks the eligible M0 additions across reports and
+keeps as many as the agreement rule. Only then does it read the reference labels.
+
+| Case | What happens | Agreement | High score |
+| --- | --- | --- | --- |
+| shared | Both find 云砚街. The source landmark 星塔 remains. | [0,3) | [0,3) |
+| short | The list gives 星铃东路. M0 drops 路. | none | [0,3) |
+| unlisted | M0 finds 银穗巷 outside the list. | none | [1,4) |
+| lower | Both find 羽灯路 at a lower score. | [0,3) | none |
+| offset | Both find 霜弦路 after two characters. | [2,5) | none |
+| list_only | Only the list finds 桃符巷. | none | none |
+| occupied | 瓷月街 overlaps the existing landmark 瓷月街剧院. | none | none |
+
+Each rule adds three spans. One is shared. Agreement avoids the truncated
+prediction but misses the correct unlisted road. The partial span counts as a
+false positive and the missed full span as a false negative. These invented
+scores illustrate label selection. They do not measure a trained student's accuracy.
+
+## Where to run the remaining commands
+
+Use a separate, access-controlled **local** work folder outside the software
+tree, version control and cloud synchronization. The shell examples below and
+in the two guides use this setup. Start in the extracted software directory
+with the Python environment active. Choose an empty work folder and replace
+the example path. All subsequent relative inputs and outputs live there.
+
+```sh
+export SW="$PWD"
+umask 077
+mkdir -p "$HOME/address-local"
+cd "$HOME/address-local" || exit 1
+export ADDR_RESOURCES="$PWD/resources"
+```
+
+In PowerShell, choose a folder restricted to your account. Use these commands
+from the software directory, then run the same single-line Python commands.
+
+```powershell
+$SW = (Get-Location).Path
+$workDir = Join-Path $env:LOCALAPPDATA 'address-local'
+New-Item -ItemType Directory -Force -Path $workDir | Out-Null
+Set-Location -LiteralPath $workDir -ErrorAction Stop
+$env:ADDR_RESOURCES = Join-Path $workDir 'resources'
+```
+
+Reserve `resources/` for public inputs, local caches and public-model resources.
+Keep weak labels, queries, local road names, per-item outputs, scores, logs and
+checkpoints in the protected work folder. Treat truncated keys as linkable.
+Do not commit or distribute these files. Check output paths before each run,
+use a new directory for each variant, and follow the data provider's retention
+rules. The ignore patterns only reduce accidental staging. They cannot protect
+files already tracked or deliberately added.
 
 ## Source layout
 
@@ -77,6 +150,10 @@ run `python tests/test_mask.py` for a CPU gradient check.
 
 ## Prepare neural-model resources locally
 
+From the protected work folder, install the model dependencies with
+`python -m pip install -r "$SW/requirements-model.txt"` in a compatible environment.
+The paths below assume `ADDR_RESOURCES` points to `resources/` here.
+
 The following steps are optional and require the resources' own licences and
 access conditions. No external download is performed by the example scripts.
 
@@ -85,7 +162,7 @@ access conditions. No external download is performed by the example scripts.
    resulting directory is `resources/GTBERT-Pointer-main/`. Its bundled public CADD
    and GeoETA archives remain local; neither corpus is redistributed here.
 2. Apply the supplied patch and verify every required module:
-   `python code/apply_upstream_patch.py --root resources/GTBERT-Pointer-main`.
+   `python "$SW/code/apply_upstream_patch.py" --root resources/GTBERT-Pointer-main`.
    It uses `git apply`; Git must be installed. It changes only the separately
    acquired source directory. The original archive must match the pinned source.
 3. Obtain `google-bert/bert-base-chinese` from
@@ -105,20 +182,24 @@ access conditions. No external download is performed by the example scripts.
    one `admin` integer per character. Administrative IDs are constructed from the
    text's administrative prefix with `load_admin_names` and `build_prefix_admin_ids`
    in `code/prepare_gtbert_text_admin5_20260614.py`; they must not be copied from
-   gold labels. Run `python code/prepare_public_data.py --cadd resources/GTBERT-Pointer-main/datasets/CADD/CADD.zip --geoeta resources/GTBERT-Pointer-main/datasets/GeoETA/GeoETA.zip --admin resources/Administrative_divisions_level1_5 --output resources/GTBERT-Pointer-main/datasets_prepared_text_admin5`.
-6. Build public-only lexicon caches using the patched `LEBertProcessor` and
-   `args_for` helper, separately for CADD and GeoETA. For each corpus run
-   `LEBertProcessor(args_for(data_root, corpus), tokenizer, maxlen=128,
-   max_word_num=3)`. The processor builds `word_vocab.pkl`, `word_embedding.pkl`,
-   and `trie_tree.pkl` in
-   `resources/GTBERT-Pointer-main/result/{cadd,geoeta}_repro_paperconfig_20260613_run1/cache/`.
-   Run `python code/build_public_caches.py` to carry out this step.
-   Only load locally trusted pickle caches. Their absence is an input preparation
-   error, not an instruction to copy the authors' caches.
-7. Run `python code/build_public11.py --source resources/GTBERT-Pointer-main/datasets_prepared_text_admin5 --output resources/public11`.
+   gold labels. Run `python "$SW/code/prepare_public_data.py" --cadd resources/GTBERT-Pointer-main/datasets/CADD/CADD.zip --geoeta resources/GTBERT-Pointer-main/datasets/GeoETA/GeoETA.zip --admin resources/Administrative_divisions_level1_5 --output resources/GTBERT-Pointer-main/datasets_prepared_text_admin5`.
+6. Run `python "$SW/code/build_public_caches.py"`. The builder creates both
+   cache directories under `resources/GTBERT-Pointer-main/result/`. For each
+   corpus it checks the trie, vocabulary and embedding pickle files. A missing
+   or empty component triggers a rebuild. A complete cache is reused. If inputs
+   change or a file is damaged, start with a clean resource tree. Only load
+   pickles generated from trusted sources.
+7. Run `python "$SW/code/build_public11.py" --source resources/GTBERT-Pointer-main/datasets_prepared_text_admin5 --output resources/public11`.
+   Expect 16,928 training and 4,955 development records.
 
-For another location set the environment variable `ADDR_RESOURCES` to your local
-resource directory before launching a model command.
+For each public corpus, the upstream processor matches words in the **input
+texts** of its training, development and test splits to build the lexicon.
+Public test labels play no part in word selection. No hotline texts enter the
+public lexicon. Keeping the original vocabulary order matters for checkpoint
+compatibility. On a fresh build v1.0.1 sets NumPy's seed to 1234 for each
+corpus. Historically, the [PAD] and [UNK] rows were initialized without a
+fixed seed. Other vectors and both vocabularies matched the archived resources
+in our check. A new training run may produce different weights.
 
 ### Public JSON format
 
@@ -141,9 +222,18 @@ need to be validated before any reproduction claim.
 
 ## Teacher and student inputs
 
+Model training is optional and requires separate resources. Skip the training
+commands when checking the offline example. For the full-pool comparisons,
+the trainer requires distinct IDs and exact coverage across `train`, pool and
+the label file for each supervised arm. Use matching subsets for the separate
+100-text controls. Check `pool_coverage` and `hotline_windows` in the local
+run summary. The latter records unstable windows and, when requested, skipped
+pool prediction windows. Resolve discrepancies before comparing systems.
+
+
 The teacher additionally needs your locally trained public CADD checkpoint at
 `resources/GTBERT-Pointer-main/result/maskfix_cadd_text_admin5_seed1234/model.full_dev_best.pth`.
-It is not bundled. Run `python code/train_teacher.py --seed 1234` after preparing
+It is not bundled. Run `python "$SW/code/train_teacher.py" --seed 1234` after preparing
 the resources above. This launches the final teacher trainer with the runtime
 mask correction, 10 epochs, batch size 24, learning rate 1e-5, sequence length 128,
 and full-public-development-set checkpoint selection. The teacher's word
@@ -154,7 +244,7 @@ the historical A/B audit partition is not bundled. This release does not claim
 that a newly trained checkpoint will match the authors' teacher. To parse:
 
 ```sh
-python code/parse_hotline_spans.py --input examples/fictional_work_orders.jsonl --roads examples/fictional_roads.json --output teacher_predictions.jsonl --device cpu
+python "$SW/code/parse_hotline_spans.py" --input "$SW/examples/fictional_work_orders.jsonl" --roads "$SW/examples/fictional_roads.json" --output teacher_predictions.jsonl --device cpu
 ```
 
 The trainer takes `--payload local_payload.json` with:
@@ -171,8 +261,9 @@ The public corpus files use inclusive endpoints as described above.
 
 ### Prepare the two public models, source labels and single-source controls
 
-Prepare `resources/weak_pool.json` as `{"items":[{"id":"local-id"}]}`, with
-one item per training text in the intended order. Also prepare `pool.jsonl`
+Prepare `weak_pool.json` as `{"items":[{"id":"local-id"}]}`, with
+one item per training text in the intended order. Include `eval400` for the
+scoring commands below or use `--infer --export-scores` later. Also prepare `pool.jsonl`
 with one object per training text, using the same string `id` and a `text`
 field identical to the payload. In `local_roads.json`, supply a `roads` array
 of distinct road names with at least three characters each. The stand-alone
@@ -189,14 +280,14 @@ teacher accepts the list as supplied. The matched utility drops shorter entries.
    baseline. Keep D's default predictions unchanged.
 
 ```sh
-python code/stepC_train.py --arm base --seed 1234 --payload local_payload.json --pool resources/weak_pool.json --public_dir resources/public11 --predict_pool --out local_runs/base
-python code/parse_hotline_spans.py --input pool.jsonl --roads examples/empty_roads.json --output source.jsonl --device cpu
-python code/matched_lookup.py labels --payload local_payload.json --roads local_roads.json --predictions source.jsonl --out local_labels
-python code/stepC_train.py --arm c2 --payload local_payload.json --pool resources/weak_pool.json --labels local_labels/P.json --init local_runs/base/model_base.pth --epochs 2 --lr 1e-5 --seed 1234 --save_model --out local_runs/C1234
-python code/stepC_train.py --arm c2 --payload local_payload.json --pool resources/weak_pool.json --labels local_labels/PK.json --init local_runs/base/model_base.pth --epochs 2 --lr 1e-5 --seed 1234 --save_model --out local_runs/D1234
-python code/decode_archive.py local_runs/C1234/eval400scores_c2.json C1234.json
-python code/decode_archive.py local_runs/D1234/eval400scores_c2.json D1234.json
-python code/matched_lookup.py lookup --payload local_payload.json --roads local_roads.json --predictions C1234.json --out C_lookup1234
+python "$SW/code/stepC_train.py" --arm base --seed 1234 --payload local_payload.json --pool weak_pool.json --public_dir resources/public11 --predict_pool --out local_runs/base
+python "$SW/code/parse_hotline_spans.py" --input pool.jsonl --roads "$SW/examples/empty_roads.json" --output source.jsonl --device cpu
+python "$SW/code/matched_lookup.py" labels --payload local_payload.json --roads local_roads.json --predictions source.jsonl --out local_labels
+python "$SW/code/stepC_train.py" --arm c2 --payload local_payload.json --pool weak_pool.json --labels local_labels/P.json --init local_runs/base/model_base.pth --epochs 2 --lr 1e-5 --seed 1234 --save_model --out local_runs/C1234
+python "$SW/code/stepC_train.py" --arm c2 --payload local_payload.json --pool weak_pool.json --labels local_labels/PK.json --init local_runs/base/model_base.pth --epochs 2 --lr 1e-5 --seed 1234 --save_model --out local_runs/D1234
+python "$SW/code/decode_archive.py" local_runs/C1234/eval400scores_c2.json C1234.json
+python "$SW/code/decode_archive.py" local_runs/D1234/eval400scores_c2.json D1234.json
+python "$SW/code/matched_lookup.py" lookup --payload local_payload.json --roads local_roads.json --predictions C1234.json --out C_lookup1234
 ```
 
 Continue with [Agreement.md](Agreement.md) for the proposed student.
@@ -247,7 +338,7 @@ it and writes aggregate totals and counts by label type. It does not reproduce
 training scores or make claims about the upstream authors' own preprocessing.
 
 ```sh
-python code/audit_pointer_label_offbyone.py --data-root resources/GTBERT-Pointer-main/datasets_prepared_text_admin5 --tokenizer resources/bert-base-chinese --upstream resources/GTBERT-Pointer-main --output local_audit
+python "$SW/code/audit_pointer_label_offbyone.py" --data-root resources/GTBERT-Pointer-main/datasets_prepared_text_admin5 --tokenizer resources/bert-base-chinese --upstream resources/GTBERT-Pointer-main --output local_audit
 ```
 
 `--help` works without loading model libraries or data. Use the same preparation,

@@ -21,16 +21,17 @@ counts over texts before scoring each seed.
 
 ## Prepare local predictions
 
-Use one evaluation set per run. Export all model predictions in that set's
+Switch to the protected work folder and set `SW` and `ADDR_RESOURCES` as
+shown in [README.md](README.md). Use one evaluation set per run. Export all model predictions in that set's
 key order, retaining entries with empty predictions. The matched analyses
 decode the archived candidate scores, which the trainer exported to four
 decimal places. Candidates must score strictly above zero **at the stored
 precision**. This matters if a small positive score rounds to zero.
 
 ```sh
-python code/decode_archive.py local_runs/C1234/eval400scores_c2.json C1234.json
-python code/decode_archive.py local_runs/D1234/eval400scores_c2.json D1234.json
-python code/matched_lookup.py lookup --payload local_payload.json --roads local_roads.json --predictions C1234.json --out C_lookup1234
+python "$SW/code/decode_archive.py" local_runs/C1234/eval400scores_c2.json C1234.json
+python "$SW/code/decode_archive.py" local_runs/D1234/eval400scores_c2.json D1234.json
+python "$SW/code/matched_lookup.py" lookup --payload local_payload.json --roads local_roads.json --predictions C1234.json --out C_lookup1234
 ```
 
 Repeat for the remaining seeds. Include the agreement student and each
@@ -57,8 +58,8 @@ building label `houseno` falls outside the four-type score. Reference markers
 also fall outside it.
 
 ```sh
-python code/local_groups.py local_payload.json annotated.json grouped.json --include-fold
-python code/span_counts.py grouped.json counts.csv --pred D 1234 D1234.json --pred C 1234 C1234.json --pred C_lookup 1234 C_lookup1234/lookup.json
+python "$SW/code/local_groups.py" local_payload.json annotated.json grouped.json --include-fold
+python "$SW/code/span_counts.py" grouped.json counts.csv --pred D 1234 D1234.json --pred C 1234 C1234.json --pred C_lookup 1234 C_lookup1234/lookup.json
 ```
 
 The second command shows one seed for brevity. On the same command line,
@@ -85,7 +86,7 @@ Take connected components, assigning isolated texts to singleton groups.
 ## Recompute the main and sensitivity intervals
 
 ```sh
-python code/paired_sensitivity.py counts.csv --target D --seed 20261123 --draws 2000
+python "$SW/code/paired_sensitivity.py" counts.csv --target D --seed 20261123 --draws 2000
 ```
 
 Use 20261123 for the consensus set and 20261124 for development. For exact
@@ -119,9 +120,9 @@ arguments and seeds as for `span_counts.py`. With a fixed model, repeat its
 predictions under each fitted seed to preserve the matched layout.
 
 ```sh
-python code/road_counts.py annotated.json local_roads.json recall --pred D 1234 D1234.json --pred C_lookup 1234 C_lookup1234/lookup.json
-python code/unlisted_recall.py recall/listed.csv
-python code/unlisted_recall.py recall/unlisted.csv
+python "$SW/code/road_counts.py" annotated.json local_roads.json recall --pred D 1234 D1234.json --pred C_lookup 1234 C_lookup1234/lookup.json
+python "$SW/code/unlisted_recall.py" recall/listed.csv
+python "$SW/code/unlisted_recall.py" recall/unlisted.csv
 ```
 
 Each CSV gives the exact road hits and total gold mentions for every name,
@@ -140,7 +141,7 @@ or disagreement spans repeated by one student. Repeat per seed and average
 the counts. A repeated prediction must match the road boundaries exactly.
 
 ```sh
-python code/diagnose_agreement.py --annotated annotated.json --source source_eval.jsonl --model base_answers/predictions.json --student answers/predictions.json --roads local_roads.json
+python "$SW/code/diagnose_agreement.py" --annotated annotated.json --source source_eval.jsonl --model base_answers/predictions.json --student answers/predictions.json --roads local_roads.json
 ```
 
 For the two-reference check, order the two annotations within each text
@@ -160,10 +161,10 @@ agreement and high. Repeat for each seed. The following examples use the
 consensus set.
 
 ```sh
-python code/paired_sensitivity.py counts.csv --target agreement --seed 20261123 --draws 2000
-python code/group_influence.py counts.csv agreement high
-python code/road_errors.py annotated.json high1234.json high2025.json high42.json
-python code/road_errors.py annotated.json agreement1234.json agreement2025.json agreement42.json
+python "$SW/code/paired_sensitivity.py" counts.csv --target agreement --seed 20261123 --draws 2000
+python "$SW/code/group_influence.py" counts.csv agreement high
+python "$SW/code/road_errors.py" annotated.json high1234.json high2025.json high42.json
+python "$SW/code/road_errors.py" annotated.json agreement1234.json agreement2025.json agreement42.json
 ```
 
 The second command removes each shared-name group in turn and returns the
@@ -187,8 +188,8 @@ references at a time. Use a fresh inference output directory for the
 optional local score export.
 
 ```sh
-python code/stepC_train.py --arm c2 --infer --export-scores --init local_runs/base/model_base.pth --payload queries.json --out base_scored
-python code/check_additions.py --annotated annotated.json --source source_eval.jsonl --scores base_scored/scores.json --roads local_roads.json --cutoff 2.5242
+python "$SW/code/stepC_train.py" --arm c2 --infer --export-scores --init local_runs/base/model_base.pth --payload queries.json --out base_scored
+python "$SW/code/check_additions.py" --annotated annotated.json --source source_eval.jsonl --scores base_scored/scores.json --roads local_roads.json --cutoff 2.5242
 ```
 
 Check windows_skipped in predictions.json. The diagnostic compares added
@@ -206,8 +207,8 @@ to standard output. The training command reads the completed label files
 from Agreement.md. It does not use any human labels.
 
 ```sh
-python code/selection_audit.py train local_payload.json local_labels/P.json joint/model.json local_roads.json joint/high_score.json
-python code/selection_audit.py eval annotated.json source_eval.jsonl base_answers/predictions.json local_roads.json
+python "$SW/code/selection_audit.py" train local_payload.json local_labels/P.json joint/model.json local_roads.json joint/high_score.json
+python "$SW/code/selection_audit.py" eval annotated.json source_eval.jsonl base_answers/predictions.json local_roads.json
 ```
 
 The three columns count eligible M0 additions, those whose exact substring
@@ -227,7 +228,7 @@ with one reference file at a time for each evaluation set and annotator.
 For combined sets preserve the original item prefixes when sorting.
 
 ```sh
-python code/selection_audit.py counts annotated.json --pair agreement1234.json high1234.json --pair agreement2025.json high2025.json --pair agreement42.json high42.json
+python "$SW/code/selection_audit.py" counts annotated.json --pair agreement1234.json high1234.json --pair agreement2025.json high2025.json --pair agreement42.json high42.json
 ```
 
 The columns give boundary false positives, all false positives, false
@@ -241,3 +242,71 @@ NumPy generator to 20261207 for each set. Sort keys and strata as above.
 Draw 2,000 stratified samples of texts with replacement, keeping both systems
 and every seed together. The two rows of paired95 give the pointwise 2.5th
 and 97.5th percentiles. The F1 procedures above use their own seeds.
+
+## Guide to the study tables
+
+| Table | Inputs and calculation |
+| --- | --- |
+| S1 | Sampling, annotation and separation checks used private records. The release provides the formats and synthetic checks. |
+| S2 | Run the label commands in [Agreement.md](Agreement.md) with `--payload`. See `joint/counts.json` and the output of `high_score.py`. |
+| S3 | Use `score_runs.py` for four- and eleven-type micro-F1. Count exact road and four-type predictions with `road_errors.py`. |
+| S4 | Use `local_groups.py`, `span_counts.py` and `paired_sensitivity.py`. Set the target to `agreement` for the joint student. |
+| S5 | Use `road_counts.py`, `unlisted_recall.py`, `check_additions.py` and `road_errors.py`. Keep candidate errors separate from student errors. |
+| S6 | Repeat scoring and paired counts for each reference separately, retaining the same predictions. See `selection_audit.py counts` for road error differences. |
+| S7 | Use the original [protocol](protocol/English_guide.md) for calibration and per-seed teacher comparisons. The supervised controls are described below. |
+
+### Systems and direction
+
+`P` contains source labels. `PK` adds list matches. Students trained on
+them are `C` (source) and `D` (all list matches). `C_lookup` adds the same
+list at inference. `model` uses M0 additions. `agreement` requires matching
+boundaries. `high` ranks the same number by M0 score. File names in the
+guides are local examples. In the synthetic count example and the all-list
+comparison the target is D. The main comparison uses agreement minus high.
+The paired analysis subtracts each comparator from the target and averages
+the per-seed differences in each resample.
+
+### Per-model scores and the original comparison
+
+Use one reference set in its original order per call. Each row of `annotated.json`
+has `item` and `gold`. Extra prediction keys are ignored so a subset can be
+scored, but every reference item must have a prediction, including empty lists.
+Pool exact typed counts before computing each model's micro-F1. Average the
+three F1 values without rounding. Run once per system and reference set.
+
+```sh
+python "$SW/code/score_runs.py" annotated.json --pred 1234 agreement1234.json --pred 2025 agreement2025.json --pred 42 agreement42.json
+```
+
+For S7, run `e_calibrated.py` separately on each all-list student's stored
+scores using the 100 calibration items and a disjoint evaluation set. Include
+scores for both sets, keyed by `key` as described in README. Supply the
+resulting `predictions` files and the fixed teacher (source parser with list
+lookup, `pred` keyed by the same evaluation IDs).
+
+```sh
+python "$SW/code/score_runs.py" annotated.json --pred 1234 calibrated1234.json --pred 2025 calibrated2025.json --pred 42 calibrated42.json --teacher teacher.json --draws 2000
+```
+
+The four-type paired difference is student minus teacher, with text resampling
+seeds 20261020, 20261021 and 20261022 for training seeds 1234, 2025 and 42,
+respectively. Item order affects the sampled intervals. The lower-level
+`evaluate.py --input metrics.json --seed 20261020 --draws 2000` computes B
+minus A for the supplied types. Filter to four types for the S7 comparison.
+S4 and S6 instead use paired draws across models and seeds.
+
+### Supervised controls in S7 only
+
+Prepare `aux.json` with the 100 auxiliary texts in `train`, a matching
+`aux_pool.json` and `aux_labels.json` with manually supplied spans keyed as
+in P. Keep evaluation items out of the training pool. Use the same public
+data and the final epoch. These two commands start training.
+
+```sh
+python "$SW/code/stepC_train.py" --arm c2 --seed 1234 --min_steps 910 --epochs 2 --lr 1e-5 --payload aux.json --pool aux_pool.json --labels aux_labels.json --init local_runs/base/model_base.pth --save_model --out local_runs/aux_base1234
+python "$SW/code/stepC_train.py" --arm c2 --seed 1234 --min_steps 910 --epochs 2 --lr 1e-5 --payload aux.json --pool aux_pool.json --labels aux_labels.json --init local_runs/D1234/model_c2.pth --save_model --out local_runs/aux_list1234
+```
+
+Repeat for 2025 and 42 using the fixed M0 checkpoint and the matching D
+checkpoint. The shorter M0 schedule uses `--min_steps 91` and a separate
+output directory. Decode at the default threshold.
