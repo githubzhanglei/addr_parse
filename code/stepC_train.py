@@ -3,39 +3,95 @@ import argparse, hashlib, json, math, pickle, random, sys, time
 from collections import Counter
 from pathlib import Path
 
-from runtime_resources import ROOT, GT, TOKENIZER, ADMIN, enable_upstream
+from runtime_resources import ROOT, GT, TOKENIZER, ADMIN, enable_upstream, fresh_run_folder, require_cache
+from pool_keys import read_json, validate, short
+from annot_common import TYPES, to_annotation, score
 HERE = Path(__file__).resolve().parent
 ap = argparse.ArgumentParser()
-ap.add_argument("--payload", type=Path, required=True, help="Local JSON payload, see README schema")
-ap.add_argument("--arm", required=True, choices=["base", "cont", "st", "ds", "ours", "c2", "soft"])
+ap.add_argument("--payload", type=Path, help="Local JSON payload, optional for public-only base training")
+ap.add_argument("--arm", required=True, choices=["base", "cont", "st", "ds", "ours", "c2", "soft"],
+                help="Study paths: base (M0) and c2 (student). Other arms require separate experimental inputs.")
 ap.add_argument("--labels", default="", help="c2 pseudo-label JSON with a labels dictionary keyed by short training ID")
 ap.add_argument("--min_steps", type=int, default=0, help="at least this many steps per epoch; cycle public windows for base, hotline windows otherwise")
 ap.add_argument("--public_dir", type=Path, default=ROOT / "public11")
-ap.add_argument("--pool", type=Path, default=ROOT / "weak_pool.json")
+ap.add_argument("--pool", type=Path, help="Ordered local pool, required for student training and --predict_pool")
 ap.add_argument("--infer",action="store_true",help="Load --init and decode eval400 without training data")
 ap.add_argument("--export-scores", action="store_true", help="With --infer, also save the local merged score archive")
 ap.add_argument("--save_model", action="store_true")
 ap.add_argument("--predict_pool", action="store_true")
 ap.add_argument("--out", required=True)
-ap.add_argument("--init", default="")
-ap.add_argument("--epochs", type=int, default=None, help="default: base 6, others 2; 0 skips training and only scores evaluation/pool")
+ap.add_argument("--init", type=Path, help="Required initial weights for students, inference and zero epochs")
+ap.add_argument("--epochs", type=int, default=None, help="default: base 6, others 2. Zero scores an existing --init checkpoint.")
 ap.add_argument("--lr", type=float, default=1e-5)
 ap.add_argument("--batch", type=int, default=24)
 ap.add_argument("--lam", type=float, default=1.0, help="weight of the hotline loss")
 ap.add_argument("--seed", type=int, default=1234)
-ap.add_argument("--smoke", type=int, default=0, help="N public rows / N steps per epoch (CPU check)")
+ap.add_argument("--smoke", type=int, default=0, help="Use N public rows per split and at most two steps per epoch on CPU")
 ap.add_argument("--ignore",help="Optional c2 disagreement mask JSON")
 a = ap.parse_args()
+EPOCHS = a.epochs if a.epochs is not None else (6 if a.arm == "base" else 2)
+if min(EPOCHS, a.min_steps, a.smoke) < 0 or a.batch < 1:
+    ap.error("Use nonnegative epoch, step and smoke counts and a positive batch size.")
+if not math.isfinite(a.lr) or a.lr < 0 or not math.isfinite(a.lam):
+    ap.error("Use a finite, nonnegative learning rate and a finite loss weight.")
+if a.arm != "base" or EPOCHS == 0:
+    if not a.init or not a.init.is_file():
+        ap.error("Provide existing weights with --init for student runs or --epochs 0.")
+elif a.init:
+    ap.error("Base training initializes from the public model. Use --epochs 0 to score --init weights.")
 if a.export_scores and not a.infer:
     ap.error("--export-scores requires --infer")
+if a.infer and (a.arm != "c2" or a.predict_pool or a.ignore or a.save_model):
+    ap.error("--infer requires --arm c2 without --predict_pool, --ignore or --save_model")
+needs_pool = not a.infer and (a.arm != "base" or a.predict_pool)
+if needs_pool and (not a.pool or not a.payload):
+    ap.error("Specify --pool and --payload for student training or --predict_pool.")
+if not a.infer and a.arm in ("c2", "soft") and not (a.labels and Path(a.labels).is_file()):
+    ap.error("Provide an existing --labels file for this student.")
+payload = read_json(a.payload) if a.payload else {}
+if not isinstance(payload, dict):
+    ap.error("The payload must be a JSON object.")
+if a.infer and not payload.get("eval400"):
+    ap.error("--infer requires --payload with a nonempty eval400 list.")
+for group, field in (("dev", "id"), ("eval400", "key")):
+    rows = payload.get(group, [])
+    if not isinstance(rows, list) or any(not isinstance(r, dict) or not isinstance(r.get(field), str)
+            or not r[field] or not isinstance(r.get("text"), str) or not r["text"] for r in rows):
+        ap.error(f"Each {group} row needs nonempty string fields {field} and text.")
+    keys = [short(r[field]) if group == "dev" else r[field] for r in rows]
+    if len(set(keys)) != len(keys):
+        ap.error(f"Duplicate or colliding {group} keys.")
+if needs_pool and (not isinstance(payload.get("train"), dict) or
+                   any(not isinstance(t, str) or not t for t in payload["train"].values())):
+    ap.error("Expected a train dictionary of text strings.")
+if Path(a.out).exists() and (not Path(a.out).is_dir() or any(Path(a.out).iterdir())):
+    ap.error("Use an empty output directory for each model run.")
 if a.ignore:
     if a.arm != "c2":
         ap.error("--ignore requires --arm c2")
+from evaluate import checked_spans
+for _row in payload.get("dev", []):
+    _row["gold"] = checked_spans(_row["gold"], _row["text"])
+
+# Check labels before loading model resources. Preserve the input order for training.
+lab = read_json(a.labels)["labels"] if not a.infer and a.arm in ("c2", "soft") else None
+IGNORE = read_json(a.ignore)["spans"] if a.ignore else None
+if not a.infer and a.arm in ("c2", "soft"):
+    if not isinstance(lab, dict):
+        ap.error("Expected a label dictionary")
+    if a.ignore and (not isinstance(IGNORE, dict) or IGNORE.keys() != lab.keys()):
+        ap.error("Mask and label keys differ")
+    if a.arm == "c2":
+        try:
+            for record, text in payload["train"].items():
+                key = short(record)
+                checked_spans(lab.get(key), text)
+                if a.ignore:
+                    checked_spans(IGNORE[key], text)
+        except ValueError as exc:
+            ap.error(f"Invalid training labels or mask: {exc}")
+if a.ignore:
     from masked_loss import masked_global_pointer_crossentropy
-from pool_keys import read_json, validate, short
-payload = read_json(a.payload)
-for _row in payload.get("dev",[]):
-    _row["gold"] = {tuple(s) for s in _row["gold"]}
 enable_upstream()
 HERE = Path(__file__).resolve().parent
 prev = sys.argv; sys.argv = [prev[0]]
@@ -51,7 +107,7 @@ except ImportError:
 from data_processing.utils import load_pickle
 from data_processing.vocab import Vocabulary
 from data_processing.data_process_for_le import LEBertProcessor, NerDataset
-from data_processing.span_alignment_v2 import tokenize_with_native_offsets, encode_half_open_span
+from data_processing.span_alignment_v2 import CoordinateStabilityError, tokenize_with_native_offsets, encode_half_open_span
 from loss_function.loss_fun import global_pointer_crossentropy
 from model.model import EfficientGlobalPointerNet5, LABEL_LEVELS
 from utils.tools import setup_seed
@@ -59,14 +115,12 @@ from diagnostic_core import legacy_decode
 import score_reproduction_gap_attribution_20260917 as scorer
 from prepare_gtbert_text_admin5_20260614 import load_admin_names, build_prefix_admin_ids
 from silver_metrics import windows
-from annot_common import TYPES, to_annotation, score
 from stepC_lib import build_sites, window_sites, pool_sure, hot_loss
 sys.argv = prev
 
-EPOCHS = a.epochs if a.epochs is not None else (6 if a.arm == "base" else 2)
 setup_seed(a.seed)
 dev_ = torch.device("cuda" if torch.cuda.is_available() and not a.smoke else "cpu")
-OUT = Path(a.out); OUT.mkdir(parents=True, exist_ok=True)
+OUT = fresh_run_folder(a.out)
 t0 = time.time()
 log = lambda *x: print(f"[{a.arm} {time.time() - t0:6.0f}s]", *x, file=sys.stderr, flush=True)
 
@@ -77,7 +131,8 @@ TOK = TOKENIZER
 tok = BertTokenizerFast.from_pretrained(str(TOK), do_lower_case=True, local_files_only=True)
 by_level, max_len = load_admin_names(ADMIN)
 a0 = scorer.args_for(GT / "datasets_prepared_text_admin5", "GeoETA")        # model hyper-parameters (paper config)
-caches = [GT / "result" / f"{d}_repro_paperconfig_20260613_run1" / "cache" for d in ("cadd", "geoeta")]
+caches = [require_cache("cadd", "word_vocab.pkl"),
+          require_cache("geoeta", "word_vocab.pkl", "trie_tree.pkl")]
 words, seen = [], set()
 for c in caches:                           # union of the two public corpus vocabularies (ids only: the released
     for w in load_pickle(c / "word_vocab.pkl").idx2token[2:]:      # model trains its word embeddings from scratch)
@@ -140,7 +195,7 @@ cfg.learned_level_crf = a0.learned_level_crf; cfg.level_vocab_size = a0.level_vo
 cfg.label_level_ids = [{**LABEL_LEVELS, "room": LABEL_LEVELS["cellno"], "ref": 0}.get(c, 0) for c in CATS]
 cfg.word_vocab_size = proc.word_vocab.size; cfg.word_embed_dim = 200
 model = EfficientGlobalPointerNet5(str(TOK), cfg, T, a0.head_size, cfg.hidden_size)
-if a.arm != "base":
+if a.init is not None:
     model.load_state_dict(torch.load(a.init, map_location="cpu", weights_only=True), strict=True)
 model.to(dev_)
 
@@ -164,7 +219,7 @@ def predict_windows(texts, bs=64, thr=0.0):
     for n, o, w in flat:
         try:
             offs.append(tokenize_with_native_offsets(tok, w, MAXLEN)[1])
-        except Exception:                      # CoordinateStabilityError: character changes length when lower-cased
+        except CoordinateStabilityError:
             continue
         ok.append((n, o)); rows.append(internal(w))
     out = [dict() for _ in texts]
@@ -213,32 +268,21 @@ def eval_hotline():
 
 # ---- hotline windows for training ------------------------------------------------------------------------------
 if a.infer:
-    if a.arm!="c2" or not a.init or not payload.get("eval400"):
-        ap.error("--infer needs --arm c2, --init and a nonempty eval400 list")
     rows=payload["eval400"]
-    if len(set(x["key"] for x in rows))!=len(rows):
-        ap.error("Duplicate evaluation key")
     raw, skipped=predict_windows([x["text"] for x in rows],thr=-3.0)
     scores={x["key"]:sorted([*k,round(v,4)] for k,v in r.items()) for x,r in zip(rows,raw)}
     from decode_archive import decode
     if a.export_scores:
         with (OUT/"scores.json").open("x",encoding="utf-8") as stream:
-            json.dump(scores,stream)
+            json.dump(scores,stream,allow_nan=False)
     with (OUT/"predictions.json").open("x",encoding="utf-8") as stream:
         json.dump(dict(windows_skipped=skipped,pred=decode(scores)),stream)
     sys.exit(0)
 
-weak = read_json(a.pool)["items"]
-lab = read_json(a.labels)["labels"] if a.arm in ("c2", "soft") else None
-if a.arm in ("c2", "soft") and not isinstance(lab, dict):
-    raise ValueError("Expected a label dictionary")
-coverage = validate(payload["train"], weak, lab, report=log)
+weak = read_json(a.pool)["items"] if needs_pool else []
+coverage = validate(payload["train"], weak, lab, report=log) if needs_pool else None
 hot, hst = [], Counter(windows_unstable=0)
-IGNORE = None
-ign_key = lambda it: hashlib.sha1(it["id"].encode("utf-8")).hexdigest()[:10]
-if a.ignore:
-    _ig = read_json(a.ignore)["spans"]
-    IGNORE = {k: [(t, int(s), int(e)) for t, s, e in v] for k, v in _ig.items()}
+ign_key = lambda it: short(it["id"])
 
 if a.arm != "base":
     pseudo = {}
@@ -250,8 +294,6 @@ if a.arm != "base":
         log(f"self-training labels: {hst['pseudo_spans']} spans on {len(texts)} texts")
     if a.arm in ("c2", "soft"):  # same windows as st; the labels come from the file (soft: [type, start, end, q])
         key = lambda it: short(it["id"])
-        if IGNORE is not None and IGNORE.keys()!=lab.keys():
-            raise ValueError("Mask and label keys differ")
         pseudo = {it["id"]: {tuple(x[:3]): (float(x[3]) if a.arm == "soft" else 1.0) for x in lab[key(it)]} for it in weak}
         hst["pseudo_spans"] = sum(len(v) for v in pseudo.values())
     for it in weak:
@@ -263,7 +305,7 @@ if a.arm != "base":
         for o, w in windows(text):
             try:
                 _c, _off, smap, emap = tokenize_with_native_offsets(tok, w, MAXLEN)
-            except Exception:
+            except CoordinateStabilityError:
                 hst["windows_unstable"] += 1
                 continue
             hst["windows"] += 1
@@ -291,6 +333,8 @@ if a.arm != "base":
                 hst["window_sites"] += len(ws); hst["window_options"] += sum(len(s) for s in ws)
                 hot.append((internal(w), ws))
     log("hotline windows:", dict(hst))
+    if not hot:
+        raise ValueError("No usable hotline windows. Check the training pool and character alignment.")
 hot_ds = ner([h[0] for h in hot])
 hot_sites = [h[1] for h in hot]
 hot_loader = DataLoader(Indexed(hot_ds), batch_size=a.batch, shuffle=True, generator=g, collate_fn=collate) if hot else None
@@ -301,8 +345,9 @@ if a.smoke:
     steps = min(steps, 2)
 param = list(model.named_parameters())
 no_decay = ["bias", "gamma", "beta"]                # grouping copied from gtbert_gp_train.py
-opt = AdamW([{"params": [p for n, p in param if not any(nd in n for nd in no_decay)], "weight_decay_rate": 0.01},
-             {"params": [p for n, p in param if any(nd in n for nd in no_decay)], "weight_decay_rate": 0.0}], lr=a.lr)
+# Preserve the original group order and the effective zero decay in Transformers 4.42.3.
+opt = AdamW([{"params": [p for n, p in param if not any(nd in n for nd in no_decay)]},
+             {"params": [p for n, p in param if any(nd in n for nd in no_decay)]}], lr=a.lr, weight_decay=0.0)
 sched = get_linear_schedule_with_warmup(opt, int(0.1 * steps * EPOCHS), steps * EPOCHS)
 
 
@@ -322,7 +367,7 @@ def predict_eval400(tag):
             {"windows_skipped": n_skip, "pred": {x["key"]: sorted(to_annotation(r, IDENT)) for x, r in zip(ev, pos)}}), encoding="utf-8")
         if scored:
             (OUT / f"eval400scores_{tag}.json").write_text(json.dumps(
-                {x["key"]: sorted([*k, round(v, 4)] for k, v in r.items()) for x, r in zip(ev, raw)}), encoding="utf-8")
+                {x["key"]: sorted([*k, round(v, 4)] for k, v in r.items()) for x, r in zip(ev, raw)}, allow_nan=False), encoding="utf-8")
 
 
 if a.arm in ("c2", "soft"):
@@ -370,10 +415,11 @@ for ep in range(EPOCHS):
         opt.step(); sched.step(); opt.zero_grad()
         if not math.isfinite(tot["public"] + tot["hotline"]):
             raise RuntimeError("LOSS_NOT_FINITE")
-    f1 = eval_public() if a.arm == "base" else float("nan")      # selection only in base; others: final model
-    history.append({"epoch": ep + 1, "public_dev_f1": round(f1, 3), **{k: round(v / steps, 5) for k, v in tot.items()}})
+    f1 = eval_public() if a.arm == "base" else None
+    history.append({"epoch": ep + 1, "public_dev_f1": round(f1, 3) if f1 is not None else None,
+                    **{k: round(v / steps, 5) for k, v in tot.items()}})
     log(history[-1])
-    if a.arm == "base" and f1 > best[0]:
+    if f1 is not None and f1 > best[0]:
         best = (f1, ep + 1)
         torch.save(model.state_dict(), OUT / "model_base.pth")
 if a.arm == "base" and EPOCHS > 0:
@@ -387,9 +433,9 @@ if a.predict_pool:  # scores for every pool text above -3; hashed ids, no text w
     log("pool windows skipped:", hst["pool_windows_skipped"])
     (OUT / f"poolscores_{a.arm}.json").write_text(json.dumps(
         {hashlib.sha1(i.encode("utf-8")).hexdigest()[:10]: sorted([*k, round(v, 4)] for k, v in r.items())
-         for i, r in zip(ids, raw)}), encoding="utf-8")
+         for i, r in zip(ids, raw)}, allow_nan=False), encoding="utf-8")
 res = {"arm": a.arm, "epochs": EPOCHS, "steps_per_epoch": steps, "lr": a.lr, "lam": a.lam, "seed": a.seed,
        "smoke": a.smoke, "history": history, "best_epoch": best[1], "pool_coverage": coverage, "hotline_windows": dict(hst),
        "public_dev_f1": round(eval_public(), 3), "hotline_dev": eval_hotline() if payload.get("dev") else None, "seconds": round(time.time() - t0, 1)}
-(OUT / f"result_{a.arm}.json").write_text(json.dumps(res, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+(OUT / f"result_{a.arm}.json").write_text(json.dumps(res, indent=2, ensure_ascii=False, allow_nan=False) + "\n", encoding="utf-8")
 log(f"Finished. Public development F1 {res['public_dev_f1']:.3f}")

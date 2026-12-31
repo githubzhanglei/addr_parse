@@ -124,6 +124,8 @@ def main():
     ap.add_argument('--upstream',type=Path,required=True,help='Separately obtained GTBERT-Pointer source root')
     ap.add_argument('--output',type=Path,required=True)
     ap.add_argument('--max-len',type=int,default=128)
+    ap.add_argument('--do-lower-case', action='store_true',
+                    help='Match the model tokenizer. Omit to retain the historical endpoint audit.')
     args=ap.parse_args()
     if args.max_len<2: ap.error('--max-len must be at least 2')
     OUT, DATA_ROOT, MAX_LEN=args.output,args.data_root,args.max_len
@@ -132,13 +134,14 @@ def main():
     sys.path.insert(0,str(args.upstream.resolve()))
     from transformers import BertTokenizerFast
     from utils.tools import token_rematch
-    tokenizer=BertTokenizerFast.from_pretrained(str(args.tokenizer),do_lower_case=False,local_files_only=True)
+    tokenizer=BertTokenizerFast.from_pretrained(str(args.tokenizer),do_lower_case=args.do_lower_case,local_files_only=True)
     summary,by_type=audit(tokenizer)
+    if OUT.exists() and any(OUT.iterdir()): ap.error('Choose a new or empty output directory')
     OUT.mkdir(parents=True,exist_ok=True)
     write_csv('offbyone_span_loss_summary.csv',summary)
     write_csv('offbyone_span_loss_by_type.csv',by_type)
     (OUT/'manifest.json').write_text(json.dumps({
-        'max_len':MAX_LEN,'scope':'Labelability on the supplied public-data preparation',
+        'max_len':MAX_LEN,'do_lower_case':args.do_lower_case,'scope':'Labelability on the supplied public-data preparation',
         'privacy':'Aggregate counts only; no text or per-address record persisted',
         'source_convention':SOURCE_REPO_LINES
     },indent=2)+'\n',encoding='utf-8')

@@ -1,7 +1,9 @@
 # Agreement on road name boundaries
 
-For the worked example, run `python code/demo_agreement.py` from the
-extracted archive. The remaining commands use the **external work folder**
+From the extracted archive, run `python code/demo_agreement.py` to inspect
+individual decisions or `python code/demo_pipeline.py` to follow seven
+fictional reports through label selection and scoring. Both use fixed
+inputs and require no training. The remaining commands use the **external work folder**
 and `SW` and `ADDR_RESOURCES` from [README.md](README.md).
 
 Use the resource and public training steps in README.md through the creation
@@ -9,7 +11,10 @@ of P.json and PK.json. P holds the source predictions and PK adds eligible
 directory matches. The base training command uses `--predict_pool` to export
 M0 scores on the same training pool. Supply the training texts in `train`.
 Neither `dev` nor `eval400` is needed for student training. Keep evaluation
-annotations separate. Use new output directories for each run.
+annotations separate. Use a new output directory for each run. The commands
+with `--epochs 2` below train students. To score an existing checkpoint,
+go straight to [prediction](#predict-without-the-directory). A zero-epoch
+run also needs an existing checkpoint supplied with `--init`.
 
 ## Build labels and train one student
 
@@ -39,7 +44,7 @@ sets. The original source labels remain present in all arms.
 
 Keep every other argument fixed, changing output paths. For the source-only
 and directory-only controls use P.json and PK.json. For the model-only
-control use joint/model.json. For the disagreement control use agreement.json
+control use joint/model.json. For the disagreement control use joint/agreement.json
 and append `--ignore joint/ignore.json`. This removes only the disputed
 road positions from the negative loss. Positive labels remain supervised.
 The main agreement student treats unmarked candidates as usual.
@@ -51,8 +56,9 @@ sampling after alignment and joint/RM_1234.json for model sampling. Substitute
 the matching number for the other seeds. The ordering is the SHA-256 rank
 of a serialized tuple containing a fixed tag, source, seed, short item key
 and typed span. RX skips unencodable candidates in the same ordering.
-If a new model sample contains unencodable additions, use the extra
-RM_strict file for the aligned comparison. The study had none. All agreed
+If a model sample contains unencodable additions, use
+`joint/RM_strict_<seed>.json` for the aligned comparison. The program writes
+that file only when the sample changes. In the study it did not. All agreed
 additions must be encodable for this exact matching design. Counts include
 each occurrence once. Overlapping windows may repeat an occurrence during
 training. Inspect joint/counts.json for both counts.
@@ -95,10 +101,12 @@ lexical caches and administrative tables prepared as in README.md.
 python "$SW/code/stepC_train.py" --arm c2 --infer --init local_runs/agreement1234/model_c2.pth --payload queries.json --out answers
 ```
 
-answers/predictions.json uses the study's four-decimal score convention.
-Inspect the skipped-window count. For evaluation, the same decoded format
-can also be obtained from the training run's score archive if the payload
-contained evaluation texts.
+`answers/predictions.json` contains `pred` and `windows_skipped`. Check the
+skip count before scoring. The decoder keeps strictly positive scores after
+rounding to four decimals. To retain the candidates as well, add
+`--export-scores` to the command above. This writes `answers/scores.json`.
+See [Analysis.md](Analysis.md#prepare-local-predictions) for both ways to
+obtain scores and apply lookup to a matched comparator.
 
 ## Apply the two rules directly at inference
 

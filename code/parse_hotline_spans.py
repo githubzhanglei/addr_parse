@@ -3,7 +3,8 @@ Neural inference requires externally prepared public resources and a teacher che
 """
 import argparse, json, sys
 from pathlib import Path
-from runtime_resources import ROOT, GT, TOKENIZER, ADMIN
+from runtime_resources import GT, TOKENIZER, ADMIN
+from pool_keys import read_json
 from annot_common import MAP_GTBERT, to_annotation
 from prepare_gtbert_text_admin5_20260614 import load_admin_names, build_prefix_admin_ids
 from silver_metrics import windows
@@ -17,11 +18,20 @@ def fill(base, cands):
 
 
 class HotlineParser:
-    def __init__(self, roads_path, device="cuda"):
+    def __init__(self, roads_path, device="cuda", checkpoint=None):
         global torch, diagnostic_core, maskfix_wrapper, DataLoader, BertConfig, BertTokenizerFast
-        global load_pickle, LEBertProcessor, NerDataset, tokenize_with_native_offsets
+        global load_pickle, LEBertProcessor, NerDataset, tokenize_with_native_offsets, CoordinateStabilityError
         global EfficientGlobalPointerNet5, label_levels_for_categories, scorer
-        from runtime_resources import enable_upstream
+        names = read_json(roads_path)["roads"]
+        if not isinstance(names, list) or any(not isinstance(r, str) or not r.strip() for r in names):
+            raise ValueError("Expected a list of nonempty road names.")
+        self.roads = set(names)
+        self.road_lens = sorted({len(r) for r in self.roads})
+        self.windows_skipped = 0
+        ckpt = Path(checkpoint) if checkpoint else GT / "result/maskfix_cadd_text_admin5_seed1234/model.full_dev_best.pth"
+        if not ckpt.is_file():
+            raise FileNotFoundError("Missing teacher weights. Supply a CADD checkpoint with --checkpoint.")
+        from runtime_resources import enable_upstream, require_cache
         enable_upstream()
         prev = sys.argv; sys.argv = [prev[0]]
         import torch
@@ -30,7 +40,7 @@ class HotlineParser:
         from transformers import BertConfig, BertTokenizerFast
         from data_processing.utils import load_pickle
         from data_processing.data_process_for_le import LEBertProcessor, NerDataset
-        from data_processing.span_alignment_v2 import tokenize_with_native_offsets
+        from data_processing.span_alignment_v2 import CoordinateStabilityError, tokenize_with_native_offsets
         from model.model import EfficientGlobalPointerNet5, label_levels_for_categories
         import score_reproduction_gap_attribution_20260917 as scorer
         sys.argv = prev
@@ -38,7 +48,7 @@ class HotlineParser:
         train = json.loads((data / "CADD/train.json").read_text(encoding="utf-8"))
         self.cats = list(dict.fromkeys(str(l["type"]) for r in train for l in r["labels"]))
         args = scorer.args_for(data, "CADD")
-        cache = GT / "result/cadd_repro_paperconfig_20260613_run1/cache"
+        cache = require_cache("cadd", "trie_tree.pkl", "word_vocab.pkl", "word_embedding.pkl")
         tok_dir = TOKENIZER
         self.tok = BertTokenizerFast.from_pretrained(str(tok_dir), do_lower_case=True, local_files_only=True)
         p = self.proc = LEBertProcessor.__new__(LEBertProcessor)
@@ -55,21 +65,30 @@ class HotlineParser:
         cfg.word_vocab_size = p.word_embedding.shape[0]; cfg.word_embed_dim = p.word_embedding.shape[1]
         maskfix_wrapper.apply_patch()
         self.model = EfficientGlobalPointerNet5(str(tok_dir), cfg, len(self.cats), args.head_size, cfg.hidden_size)
-        ckpt = GT / "result/maskfix_cadd_text_admin5_seed1234/model.full_dev_best.pth"
         self.model.load_state_dict(torch.load(ckpt, map_location="cpu", weights_only=True), strict=True)
         self.device = device
         self.model.to(device).eval()
         self.admin_names = load_admin_names(ADMIN)
-        self.roads = set(json.loads(Path(roads_path).read_text(encoding="utf-8"))["roads"])
-        self.road_lens = sorted({len(r) for r in self.roads})
 
     def _model_spans(self, texts):
-        flat = [(n, o, w) for n, t in enumerate(texts) for o, w in windows(t)]
+        self.windows_skipped = 0
+        flat, offsets = [], []
+        for n, text in enumerate(texts):
+            for o, w in windows(text):
+                try:
+                    offsets.append(tokenize_with_native_offsets(self.tok, w, 128)[1])
+                except CoordinateStabilityError:
+                    self.windows_skipped += 1
+                    continue
+                flat.append((n, o, w))
+        if self.windows_skipped:
+            print(f"Teacher windows skipped (unstable offsets): {self.windows_skipped}", file=sys.stderr)
+        if not flat:
+            return [set() for _ in texts]
         ws = [w for _n, _o, w in flat]
         internal = [[w, build_prefix_admin_ids(w, *self.admin_names)[0], self.proc.build_char_word_ids(w), None] for w in ws]
         ds = NerDataset(internal, self.tok, len(self.cats), {c: i for i, c in enumerate(self.cats)},
                         maxlen=128, word_pad_id=self.pad, max_word_num=self.proc.max_word_num)
-        offsets = [tokenize_with_native_offsets(self.tok, w, 128)[1] for w in ws]
         raw, k = [set() for _ in texts], 0
         with torch.inference_mode():
             for batch, adm, wid, wm, _l in DataLoader(ds, batch_size=64, shuffle=False, num_workers=0):
@@ -92,7 +111,7 @@ class HotlineParser:
 
 
 def road_candidates(text, roads):
-    return {('road', i, i+n) for n in sorted({len(r) for r in roads})
+    return {('road', i, i+n) for n in sorted({len(r) for r in roads if r and r.strip()})
             for i in range(len(text)-n+1) if text[i:i+n] in roads}
 
 def main():
@@ -101,11 +120,20 @@ def main():
     ap.add_argument('--output', required=True)
     ap.add_argument('--roads', required=True)
     ap.add_argument('--device', default='cpu')
+    ap.add_argument('--checkpoint', type=Path, help='Path to the CADD teacher weights (default: seed 1234)')
     a = ap.parse_args()
-    rows = [json.loads(line) for line in Path(a.input).read_text(encoding='utf-8').splitlines() if line.strip()]
-    parser = HotlineParser(a.roads, a.device)
-    with Path(a.output).open('w', encoding='utf-8') as f:
-        for row, spans in zip(rows, parser.parse([x['text'] for x in rows])):
+    if Path(a.output).exists():
+        ap.error("Use a new file for teacher predictions.")
+    rows = [json.loads(line) for line in Path(a.input).read_text(encoding='utf-8-sig').splitlines() if line.strip()]
+    if not rows or any(not isinstance(r, dict) or not isinstance(r.get('id'), str) or not r['id']
+                       or not isinstance(r.get('text'), str) or not r['text'] for r in rows):
+        ap.error("Each input row needs a nonempty string id and text.")
+    if len({r['id'] for r in rows}) != len(rows):
+        ap.error("Duplicate teacher input id.")
+    parser = HotlineParser(a.roads, a.device, a.checkpoint)
+    predictions = parser.parse([x['text'] for x in rows])
+    with Path(a.output).open('x', encoding='utf-8') as f:
+        for row, spans in zip(rows, predictions, strict=True):
             f.write(json.dumps({'id':row['id'], 'spans':sorted(spans)}, ensure_ascii=False)+'\n')
 if __name__ == '__main__':
     main()

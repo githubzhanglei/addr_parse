@@ -84,6 +84,8 @@ def convert_cadd(source_zip: Path, out_dir: Path) -> dict[str, int]:
     return counts
 
 def labels_from_bieos(chars: list[str], tags: list[str]) -> list[dict]:
+    if len(chars) != len(tags) or any(len(char) != 1 for char in chars):
+        raise ValueError("GeoETA requires one tag per character.")
     labels: list[dict] = []
     current_type: str | None = None
     current_start: int | None = None
@@ -150,8 +152,12 @@ def main():
     ap.add_argument('--admin',type=Path,required=True)
     ap.add_argument('--output',type=Path,required=True)
     a=ap.parse_args()
-    convert_cadd(a.cadd,a.output/'CADD');convert_geoeta(a.geoeta,a.output/'GeoETA')
     by_level,max_len=load_admin_names(a.admin)
+    for corpus in ('CADD', 'GeoETA'):
+        destination = a.output / corpus
+        if destination.exists() and any(destination.iterdir()):
+            ap.error("Provide an empty destination for each public corpus.")
+    convert_cadd(a.cadd,a.output/'CADD');convert_geoeta(a.geoeta,a.output/'GeoETA')
     for ds in ('CADD','GeoETA'):
         for split in ('train','dev','test'):
             path=a.output/ds/(split+'.json')

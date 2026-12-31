@@ -34,9 +34,9 @@ def fixture():
         gold.append(dict(item=str(i), stratum=str(i // 2), cluster=str([0, 1, 0, 2][i]),
                          near=int(i == 0), gold=spans))
         for seed in (1234, 2025, 42):
-            for m in ("C", "lookup", "D"):
+            for m in ("C", "C_lookup", "D"):
                 miss = ((m == "C" and i == 0) or
-                        (m in ("C", "lookup") and i == 2 and seed != 42) or
+                        (m in ("C", "C_lookup") and i == 2 and seed != 42) or
                         (m == "D" and i == 3 and seed == 42))
                 pred = [x for x in spans if x[0] != "houseno" and not (miss and x[0] == "road")]
                 preds.setdefault((m, str(seed)), {})[str(i)] = pred
@@ -70,7 +70,7 @@ def check_counts(tmp):
     assert np.isclose(v["target_f1"], (100 + 100 + 1000/11) / 3)
     assert np.isclose(v["baseline_f1"], (80 + 80 + 1000/11) / 3)
     assert np.isclose(v["difference"], 40/3)
-    assert a["omit_near"]["road"]["lookup"] == a["omit_near"]["road"]["C"]
+    assert a["omit_near"]["road"]["C_lookup"] == a["omit_near"]["road"]["C"]
     assert a["cluster"]["four_type"]["C"]["difference"] == v["difference"]
     for metrics in a.values():
         assert set(metrics) == {"four_type", "road", "poi"}

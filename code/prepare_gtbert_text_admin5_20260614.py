@@ -9,11 +9,16 @@ def load_admin_names(admin_root: Path) -> tuple[dict[int, set[str]], dict[int, i
     for level, filename in ADMIN_FILES.items():
         names: set[str] = set()
         path = admin_root / filename
-        with path.open("r", encoding="utf-8", newline="") as f:
-            for row in csv.DictReader(f):
+        with path.open("r", encoding="utf-8-sig", newline="") as f:
+            rows = csv.DictReader(f)
+            if not rows.fieldnames or rows.fieldnames.count("name") != 1:
+                raise ValueError(f"Expected one name column in {filename}")
+            for row in rows:
                 name = (row.get("name") or "").strip()
                 if len(name) > 1:
                     names.add(name)
+        if not names:
+            raise ValueError(f"No usable administrative names in {filename}")
         by_level[level] = names
         max_len[level] = max((len(name) for name in names), default=0)
     return by_level, max_len

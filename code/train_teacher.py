@@ -1,13 +1,14 @@
 """Launch the public CADD mask-corrected teacher with the final study configuration."""
 import argparse,json,os,runpy,sys
 from pathlib import Path
-from runtime_resources import ROOT,GT,TOKENIZER,enable_upstream
+from runtime_resources import ROOT,GT,TOKENIZER,enable_upstream,fresh_run_folder,require_cache
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--seed',type=int,default=1234)
     a=ap.parse_args();enable_upstream()
+    require_cache('cadd', 'word_vocab.pkl', 'trie_tree.pkl', 'word_embedding.pkl')
     data=GT/'datasets_prepared_text_admin5/CADD'
-    out=GT/'result'/('maskfix_cadd_text_admin5_seed'+str(a.seed));out.mkdir(parents=True,exist_ok=True)
+    out=fresh_run_folder(GT/'result'/('maskfix_cadd_text_admin5_seed'+str(a.seed)))
     n=len(json.loads((data/'dev.json').read_text(encoding='utf-8')))
     # Both parts are pooled for full-dev model selection; partition membership has no selection role.
     split=out/'public_dev_partition.json'
@@ -25,7 +26,7 @@ def main():
               '--data_path',str(GT/'result/cadd_repro_paperconfig_20260613_run1/cache'),
               '--model_save_path',str(out/'model.pth'),'--epochs','10','--batch_size','24',
               '--eval_batch_size','32','--max_seq_length','128','--learning_rate','1e-5',
-              '--weight_decay','0.01','--warmup_proportion','0.1','--admin_vocab_size','6',
+              '--weight_decay','0.0','--warmup_proportion','0.1','--admin_vocab_size','6',
               '--seed',str(a.seed),'--max_scan_num','5000000','--no-overwrite','--disable_wandb']
     import maskfix_wrapper
     maskfix_wrapper.apply_patch()

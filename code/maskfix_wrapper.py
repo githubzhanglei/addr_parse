@@ -10,12 +10,17 @@ def apply_patch():
     if str(GT) not in sys.path:
         sys.path.insert(0, str(GT))
     import model.lebert as lebert  # the same module object the trainer will import
-    original = textwrap.dedent(inspect.getsource(lebert.WordEmbeddingAdapter.forward))
+    forward = lebert.WordEmbeddingAdapter.forward
+    saved = getattr(forward, "_address_mask_sources", None)
+    if saved is not None:
+        return lebert, *saved
+    original = textwrap.dedent(inspect.getsource(forward))
     if original.count(OLD) != 1 or NEW in original:
         raise SystemExit("MASKFIX_SOURCE_MISMATCH")
     fixed = original.replace(OLD, NEW)
     namespace: dict = {}
     exec(compile(fixed, "<maskfix WordEmbeddingAdapter.forward>", "exec"),
          lebert.__dict__, namespace)
+    namespace["forward"]._address_mask_sources = (original, fixed)
     lebert.WordEmbeddingAdapter.forward = namespace["forward"]
     return lebert, original, fixed

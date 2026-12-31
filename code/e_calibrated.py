@@ -1,9 +1,14 @@
-"""Groupwise Platt calibration and F1/2 iteration from the final calibration implementation."""
-import argparse, json
+"""Groupwise Platt calibration and F1/2 iteration for typed address spans."""
+import argparse
+import json
+import math
 from pathlib import Path
 import numpy as np
 from annot_common import TYPES, to_annotation
-NAMEK = ('poi','community','road','roadno')
+from evaluate import checked_spans, valid_id
+from pool_keys import read_json
+from span_counts import FOUR
+
 GROUP = {'poi':'poi','road':'road','community':'name_other','roadno':'name_other'}
 group = lambda t: GROUP.get(t, 'other')
 IDENT = {t:t for t in TYPES}
@@ -48,9 +53,14 @@ def decode(scores, key, cal, tau):
     return to_annotation(keep, IDENT)
 
 def counts(its, pred_of, metric):
-    keep = (lambda x: True) if metric == "all" else (lambda x: x[0] in NAMEK)
-    return np.array([[len({x for x in it["gold"] if keep(x)} & {x for x in pred_of(it) if keep(x)}),
-                      len({x for x in pred_of(it) if keep(x)}), len({x for x in it["gold"] if keep(x)})] for it in its], float)
+    keep = (lambda x: True) if metric == "all" else (lambda x: x[0] in FOUR)
+    rows = []
+    for item in its:
+        g = {x for x in item["gold"] if keep(x)}
+        p = {x for x in pred_of(item) if keep(x)}
+        rows.append((len(g & p), len(p), len(g)))
+    return np.array(rows, float)
+
 
 def fixed_point(scores, cal, cal_items):
     tau, trace = 0.5, []
@@ -63,30 +73,70 @@ def fixed_point(scores, cal, cal_items):
         tau = f / 2
     return tau, trace
 
+
 def load_items(path):
-    rows = json.loads(Path(path).read_text(encoding='utf-8'))
-    return [{**r, 'gold':{tuple(s) for s in r['gold']}} for r in rows]
+    rows = read_json(path)
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("Expected a nonempty array of labeled records")
+    seen = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("Expected a labeled record with key and gold")
+        key = valid_id(row.get("key"))
+        if key in seen:
+            raise ValueError("Duplicate key in labeled records")
+        seen.add(key)
+        row["gold"] = checked_spans(row.get("gold"), row.get("text"))
+    return rows
+
+
+def validate_scores(scores, calibration, evaluation):
+    if not isinstance(scores, dict):
+        raise ValueError("Expected an object of candidate lists keyed by ID")
+    texts = {row["key"]: row.get("text") for row in calibration + evaluation}
+    if len(texts) != len(calibration) + len(evaluation):
+        raise ValueError("Calibration and evaluation keys must be disjoint")
+    if not texts.keys() <= scores.keys():
+        raise ValueError("Missing scores for calibration or evaluation records")
+    for key, rows in scores.items():
+        valid_id(key)
+        if not isinstance(rows, list):
+            raise ValueError("Expected a list of scored candidates")
+        spans = []
+        for row in rows:
+            if not isinstance(row, list) or len(row) != 4:
+                raise ValueError("Expected [type, start, end, raw_score]")
+            if type(row[3]) not in (float, int) or not math.isfinite(row[3]):
+                raise ValueError("Expected a finite numeric score")
+            # The archive already applied the cutoff before rounding.
+            spans.append(row[:3])
+        checked_spans(spans, texts.get(key))
+
+
+def calibrate(scores, items, evaluation):
+    validate_scores(scores, items, evaluation)
+    params, n = fit(scores, items)
+    tau, trace = fixed_point(scores, params, items)
+    predictions = {it["key"]: sorted(decode(scores, it["key"], params, tau)) for it in evaluation}
+    totals = counts(evaluation, lambda it: predictions[it["key"]], "all").sum(0)
+    return {"tau": float(tau), "iteration_limit": 10, "converged": trace[-1]["converged"],
+            "trace": trace, "parameters": {g: w.tolist() for g, w in params.items()},
+            "candidates_per_group": n, "all_f1": float(f1(totals)), "predictions": predictions}
+
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('--scores', required=True)
-    ap.add_argument('--calibration', required=True)
-    ap.add_argument('--evaluate', required=True)
-    ap.add_argument('--output', required=True)
-    a = ap.parse_args()
-    scores = json.loads(Path(a.scores).read_text(encoding='utf-8'))
-    items = load_items(a.calibration)
-    evaluation = load_items(a.evaluate)
-    if {x['key'] for x in items} & {x['key'] for x in evaluation}:
-        raise ValueError('Calibration and evaluation keys must be disjoint')
-    params, n = fit(scores, items)
-    tau, trace = fixed_point(scores, params, items)
-    result = {'tau':float(tau), 'iteration_limit':10,
-              'converged':trace[-1]['converged'],
-              'trace':trace, 'parameters':{g:w.tolist() for g,w in params.items()}, 'candidates_per_group':n,
-              'all_f1':float(f1(counts(evaluation, lambda it:decode(scores,it['key'],params,tau),'all').sum(0))),
-              'predictions':{it['key']:sorted(decode(scores,it['key'],params,tau)) for it in evaluation}}
-    Path(a.output).write_text(json.dumps(result,indent=2)+'\n',encoding='utf-8')
-    print(json.dumps({k:result[k] for k in ('tau','all_f1','converged')}))
-if __name__ == '__main__':
+    ap.add_argument("--scores", required=True)
+    ap.add_argument("--calibration", required=True)
+    ap.add_argument("--evaluate", required=True)
+    ap.add_argument("--output", type=Path, required=True, help="New JSON file (never overwritten)")
+    args = ap.parse_args()
+    result = calibrate(read_json(args.scores), load_items(args.calibration), load_items(args.evaluate))
+    output = json.dumps(result, indent=2, allow_nan=False) + "\n"
+    with args.output.open("x", encoding="utf-8") as stream:
+        stream.write(output)
+    print(json.dumps({k: result[k] for k in ("tau", "all_f1", "converged")}))
+
+
+if __name__ == "__main__":
     main()

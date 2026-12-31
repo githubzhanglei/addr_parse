@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import json
+from collections import Counter
 from pathlib import Path
 
 import numpy as np
@@ -22,6 +23,24 @@ def candidates(text, source, model, roads):
     return pool, literal, agreed
 
 
+def surface_stats(rows):
+    """Count exact surface strings and mentions. Intersect spans within each report."""
+    a_names, h_names, shared = set(), set(), set()
+    a_only, h_only = Counter(), Counter()
+    for text, a, h in rows:
+        a_names.update(text[s:e] for _, s, e in a)
+        h_names.update(text[s:e] for _, s, e in h)
+        shared.update(text[s:e] for _, s, e in a & h)
+        a_only.update(text[s:e] for _, s, e in a - h)
+        h_only.update(text[s:e] for _, s, e in h - a)
+    return {
+        "agreement_distinct": len(a_names),
+        "high_distinct": len(h_names),
+        "agreement_only_in_shared": sum(a_only[k] for k in shared),
+        "high_only_in_shared": sum(h_only[k] for k in shared),
+    }
+
+
 def selection(texts, source, model, roads, *, gold=None, high=None):
     if not texts or (gold is None) == (high is None):
         raise ValueError("Supply either evaluation references or training High score labels")
@@ -30,6 +49,7 @@ def selection(texts, source, model, roads, *, gold=None, high=None):
     names = ('eligible', 'literal_membership', 'agreement')
     n, hits = [0]*3, [0]*3
     only = listed = nhigh = 0
+    surface_rows = []
     for k, text in texts.items():
         groups = candidates(text, source[k], model[k], roads)
         truth = spans(gold[k]) if gold is not None else set()
@@ -42,6 +62,8 @@ def selection(texts, source, model, roads, *, gold=None, high=None):
             if not base <= completed or not added <= groups[0]:
                 raise ValueError("Unexpected High score labels")
             extra = added - groups[2]
+            if added or groups[2]:
+                surface_rows.append((text, groups[2], added))
             nhigh += len(added)
             only += len(extra)
             listed += len(extra & groups[1])
@@ -52,6 +74,7 @@ def selection(texts, source, model, roads, *, gold=None, high=None):
         if nhigh != n[2]:
             raise ValueError("High score and agreement budgets differ")
         out['high_only'] = dict(n=only, literal=listed)
+        out['surface_stats'] = surface_stats(surface_rows)
     return out
 
 

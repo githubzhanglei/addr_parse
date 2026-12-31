@@ -1,8 +1,8 @@
 # Recomputing the paired comparisons
 
-Use Python 3.11 and the packages in requirements.txt. All commands run from
-the root of the extracted archive. Only the example files are distributable
-test inputs. The study used restricted texts, annotations and predictions.
+Run the three examples below from the extracted archive with Python 3.11
+and the packages in requirements.txt. The study texts, annotations and
+predictions are restricted. The examples use fictional records.
 
 ## Try the calculation
 
@@ -30,17 +30,35 @@ to 33.3333 points.
 ## Prepare local predictions
 
 Switch to the protected work folder and set `SW` and `ADDR_RESOURCES` as
-shown in [README.md](README.md). Use one evaluation set per run. Export all model predictions in that set's
-key order, retaining entries with empty predictions. The matched analyses
-decode the archived candidate scores, which the trainer exported to four
-decimal places. Candidates must score strictly above zero **at the stored
-precision**. This matters if a small positive score rounds to zero.
+shown in [README.md](README.md). Keep a row for each evaluation key,
+including empty predictions. The matched analyses keep scores strictly
+above zero after rounding to four decimal places. A positive raw score
+that rounds to zero is excluded. Choose one of the following routes.
+
+**Queries included during training.** If `local_payload.json` contained
+the evaluation set in `eval400`, decode the stored scores. The example
+uses the source-only student C and the all-list student D. Apply lookup
+only to C. Skip these commands if you already ran them in README.md.
 
 ```sh
 python "$SW/code/decode_archive.py" local_runs/C1234/eval400scores_c2.json C1234.json
 python "$SW/code/decode_archive.py" local_runs/D1234/eval400scores_c2.json D1234.json
 python "$SW/code/matched_lookup.py" lookup --payload local_payload.json --roads local_roads.json --predictions C1234.json --out C_lookup1234
 ```
+
+**Queries supplied later.** Put the evaluation texts in `queries.json` as
+`{"eval400":[{"key":"x","text":"ABC12"}]}`. Use the same file for inference
+and lookup. This route needs the model resources and saved weights.
+
+```sh
+python "$SW/code/stepC_train.py" --arm c2 --infer --export-scores --init local_runs/C1234/model_c2.pth --payload queries.json --out C_scored1234
+python "$SW/code/matched_lookup.py" lookup --payload queries.json --roads local_roads.json --predictions C_scored1234/predictions.json --out C_lookup1234
+```
+
+Use `C_scored1234/predictions.json` wherever the guide uses `C1234.json`.
+It already uses the stored precision. Check `windows_skipped` and keep
+`C_scored1234/scores.json` for score-based analyses. Run the inference
+command with each other checkpoint and a new output directory.
 
 Repeat for the remaining seeds. Include the agreement student and each
 control in the same count table. For a fixed predictor such as direct
@@ -51,8 +69,10 @@ agreement, pass identical predictions under each training seed. Use
 ## Prepare local counts
 
 Create `annotated.json`, a JSON array with one row per evaluation text.
-Map the original annotations to the eleven evaluation types and merge
-adjacent POI spans as in the paper. Use `[]` for an empty gold set.
+Map the annotations to the eleven types in `annot_common.py`. Merge adjacent
+`poi` spans into one POI and adjacent `room` spans into one room. Keep
+different types separate. Scoring expects this mapping and merging to be
+complete. Use `[]` for an empty gold set.
 The following string and spans are fictional.
 
 ```json
@@ -62,8 +82,8 @@ The following string and spans are fictional.
 All offsets use zero-based character positions and exclude the end. The
 principal score pools roads (`road`), points of interest (`poi`), communities
 or villages (`community`) and house numbers on a road (`roadno`). The separate
-building label `houseno` falls outside the four-type score. Reference markers
-also fall outside it.
+building (`houseno`), room (`room`) and reference (`ref`) labels contribute
+only to the eleven-type score.
 
 ```sh
 python "$SW/code/local_groups.py" local_payload.json annotated.json grouped.json --include-fold
@@ -74,8 +94,9 @@ The second command shows one seed for brevity. On the same command line,
 append one `--pred SYSTEM SEED FILE` argument per additional system and
 seed. Supply all systems for each of 1234, 2025 and 42 to obtain the
 three-seed comparison. Each prediction file has the form
-`{"pred":{"x":[["road",0,3]]}}`. The converter emits a CSV row for every
-item, system, seed and type, including zeros. The last three columns count
+`{"pred":{"x":[["road",0,3]]}}`. Use each typed span at most once per
+record. The converter emits a CSV row for every item, system, seed and
+scored type, including zeros. The last three columns count
 exact typed matches, all predictions and all gold spans, respectively.
 
 For each text, `local_groups.py` marks a near duplicate if any local training
@@ -127,16 +148,22 @@ separate settings in the protocol.
 
 ## Road recall by directory membership
 
-Use `road_counts.py` to partition annotated road mentions by exact membership
-of their surface name in the municipal list. Supply the same prediction
-arguments and seeds as for `span_counts.py`. With a fixed model, repeat its
-predictions under each fitted seed to preserve the matched layout.
+Table S5a groups annotated road mentions by exact name membership in the
+municipal list. For the agreement and High score rows, use all three seeds
+on the same consensus texts. Specify `--target agreement` because the
+default target `D` denotes the student trained on all list matches.
 
 ```sh
-python "$SW/code/road_counts.py" annotated.json local_roads.json recall --pred D 1234 D1234.json --pred C_lookup 1234 C_lookup1234/lookup.json
-python "$SW/code/unlisted_recall.py" recall/listed.csv
-python "$SW/code/unlisted_recall.py" recall/unlisted.csv
+python "$SW/code/road_counts.py" annotated.json local_roads.json recall --pred agreement 1234 agreement1234.json --pred high 1234 high1234.json --pred agreement 2025 agreement2025.json --pred high 2025 high2025.json --pred agreement 42 agreement42.json --pred high 42 high42.json
+python "$SW/code/unlisted_recall.py" recall/listed.csv --target agreement
+python "$SW/code/unlisted_recall.py" recall/unlisted.csv --target agreement
 ```
+
+Read `recall_percent` for each row. The agreement minus High score difference
+in percentage points is `differences_pp.high.difference` and the paired interval
+is `differences_pp.high.ci95`. Add three `--pred` entries per
+additional model, repeating the same file for a fixed predictor such as M0.
+The program writes a CSV only for a nonempty subset.
 
 Each CSV gives the exact road hits and total gold mentions for every name,
 system and seed. Names are represented by zero-padded ranks in Unicode sort
@@ -164,7 +191,7 @@ Score the remaining 1,042 texts separately against each reference.
 For all 3,000, combine counts over the full collection before computing
 each seed's four-type micro-F1, then average over training seeds. For
 each reference use paired_sensitivity with 2,000 draws and seed 20261207.
-Read the within-stratum text intervals under all. Intervals are pointwise.
+Read the within-stratum text intervals under `analyses.all`. Intervals are pointwise.
 
 ## Comparing agreement with High score
 
@@ -242,6 +269,15 @@ occurs in the directory, and those retained after the directory resolves
 competing matches. A longer match can displace a listed substring. Each
 occurrence counts once. Training gives 3,426, 2,703 and 2,691. Of 258
 additions unique to High score relative to agreement, four are listed.
+
+The training output also gives four counts under `surface_stats`.
+`agreement_distinct` and `high_distinct` count distinct road names added
+by each rule across texts. A shared mention requires the same record,
+start and end. Collect the exact substrings of those shared mentions.
+`agreement_only_in_shared` and `high_only_in_shared` count occurrences
+selected by just one rule whose name is in that collection. Repeated
+occurrences count separately. The report contains no names, texts or IDs.
+
 The evaluation command also counts exact reference hits. Use separate
 inputs for development (53, 32, 32 candidates) and the agreement subset
 of the double annotations (335, 276, 275). These counts describe candidate
@@ -274,7 +310,7 @@ and 97.5th percentiles. The F1 procedures above use their own seeds.
 | Table | Inputs and calculation |
 | --- | --- |
 | S1 | Sampling, annotation and separation checks used private records. The release provides the formats and synthetic checks. |
-| S2 | Run the label commands in [Agreement.md](Agreement.md) with `--payload`. See `joint/counts.json` and the output of `high_score.py`. |
+| S2 | Run the label commands in [Agreement.md](Agreement.md) with `--payload`. See `joint/counts.json`, the output of `high_score.py` and `selection_audit.py train`. |
 | S3 | Use `score_runs.py` for four- and eleven-type micro-F1. Count exact road and four-type predictions with `road_errors.py`. |
 | S4 | Use `local_groups.py`, `span_counts.py` and `paired_sensitivity.py`. Set the target to `agreement` for the joint student. |
 | S5 | Use `road_counts.py`, `unlisted_recall.py`, `check_additions.py` and `road_errors.py`. Keep candidate errors separate from student errors. |
@@ -304,15 +340,26 @@ three F1 values without rounding. Run once per system and reference set.
 python "$SW/code/score_runs.py" annotated.json --pred 1234 agreement1234.json --pred 2025 agreement2025.json --pred 42 agreement42.json
 ```
 
-For S7, run `e_calibrated.py` separately on each all-list student's stored
-scores using the 100 calibration items and a disjoint evaluation set. Include
-scores for both sets, keyed by `key` as described in README. Supply the
-resulting `predictions` files and the fixed teacher (source parser with list
-lookup, `pred` keyed by the same evaluation IDs).
+For S7, put the 100 calibration texts and a disjoint evaluation set in the
+`eval400` array of `combined.json`. In `calibration.json` and
+`evaluation.json`, use the `key` and `gold` fields described in README.md.
+Each evaluation `key` corresponds to an `item` in `annotated.json`. Repeat
+the first two commands for seeds 2025 and 42 with their own all-list
+checkpoints and new outputs. Keep weights fixed during calibration.
+Use only evaluation texts for `queries.jsonl` (one `id` and `text` per line).
+The fixed teacher here uses the source parser **with** the municipal list.
+The empty-list predictions in `source_eval.jsonl` serve a different comparison.
 
 ```sh
-python "$SW/code/score_runs.py" annotated.json --pred 1234 calibrated1234.json --pred 2025 calibrated2025.json --pred 42 calibrated42.json --teacher teacher.json --draws 2000
+python "$SW/code/stepC_train.py" --arm c2 --infer --export-scores --init local_runs/D1234/model_c2.pth --payload combined.json --out D_combined1234
+python "$SW/code/e_calibrated.py" --scores D_combined1234/scores.json --calibration calibration.json --evaluate evaluation.json --output calibrated1234.json
+python "$SW/code/parse_hotline_spans.py" --input queries.jsonl --roads local_roads.json --output s7_teacher.jsonl --device cpu
+python "$SW/code/score_runs.py" annotated.json --pred 1234 calibrated1234.json --pred 2025 calibrated2025.json --pred 42 calibrated42.json --teacher s7_teacher.jsonl --draws 2000
 ```
+
+The scorer reads the teacher's `.jsonl` output directly, mapping each
+unique `id` to its `spans`. It also accepts JSON with a single prediction
+map named `pred` or `predictions`. All files must cover every evaluation ID.
 
 The four-type paired difference is student minus teacher, with text resampling
 seeds 20261020, 20261021 and 20261022 for training seeds 1234, 2025 and 42,
@@ -335,4 +382,5 @@ python "$SW/code/stepC_train.py" --arm c2 --seed 1234 --min_steps 910 --epochs 2
 
 Repeat for 2025 and 42 using the fixed M0 checkpoint and the matching D
 checkpoint. The shorter M0 schedule uses `--min_steps 91` and a separate
-output directory. Decode at the default threshold.
+output directory. Use the saved `model_c2.pth` files with the separate
+inference route above and decode at the default threshold.

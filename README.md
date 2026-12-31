@@ -9,9 +9,9 @@ Training this student requires labeled public addresses, unlabeled local texts
 and the local road list. Inference uses one trained student and public resources.
 See [Agreement.md](Agreement.md) for the main method and controls.
 
-## Software release 1.0.2
+## Software release 1.0.3
 
-[Download the paper version](https://github.com/githubzhanglei/addr_parse/releases/tag/v1.0.2).
+[Download the paper version](https://github.com/githubzhanglei/addr_parse/releases/tag/v1.0.3).
 The release includes the training and evaluation scripts, the original evaluation
 plan and its [English guide](protocol/English_guide.md). The file
 `release_manifest.json` lists checksums for the distributed files.
@@ -22,10 +22,9 @@ records, the local road list and separately obtained model resources. We exclude
 the municipal inputs, per-record study outputs and trained weights from this release.
 Keep real inputs and intermediate results outside the repository.
 [Analysis.md](Analysis.md#guide-to-the-study-tables) maps the scripts to Tables S1–S7.
-Version 1.0.2 adds separate F1 differences and paired 95% intervals for
-points of interest (POIs). It uses the same counts and bootstrap draws as
-the four-type and road comparisons in
-[version 1.0.1](https://github.com/githubzhanglei/addr_parse/releases/tag/v1.0.1).
+Version 1.0.3 adds a complete offline example, four road name counts and
+direct scoring of teacher JSONL files. It also checks model inputs and
+checkpoint paths before running.
 
 ## Run the offline example
 
@@ -35,6 +34,10 @@ Use Python 3.11. Run the following commands from this directory.
 python -m venv .venv
 # Activate .venv using your operating system's command.
 python -m pip install -r requirements.txt
+python code/demo_pipeline.py
+python tests/test_surface_stats.py
+python tests/test_evaluation_inputs.py
+python tests/test_model_guards.py
 python tests/test_release.py
 python code/demo_agreement.py
 python tests/test_joint.py
@@ -43,9 +46,18 @@ python tests/test_diagnostics.py
 python tests/smoke.py
 python tests/test_paired.py
 python code/paired_sensitivity.py examples/paired_counts.csv --target D --seed 20261123 --draws 2000
-python code/e_calibrated.py --scores examples/fictional_scores.json --calibration examples/calibration.json --evaluate examples/evaluation.json --output calibration_demo.json
 python code/evaluate.py --input examples/metrics.json
 ```
+
+Look for `FICTIONAL_PIPELINE_OK`. The pipeline builds inputs from the seven
+reports below, runs the label and score selection commands, checks all 28
+decisions, and counts road errors and recall by list coverage. Each rule
+selects three distinct names. Neither rule reuses a shared name in its two
+exclusive additions. A separate test covers repeated names. A second fixture
+checks calibration and teacher scoring using simulated predictions.
+The example starts from fixed labels and scores and does not train a neural
+model. To inspect every intermediate file, pass `--out` with a new directory
+outside the software tree. Otherwise the files are temporary.
 
 The smoke check runs sliding windows, type mapping, longest-first non-overlapping
 road insertion, penalized logistic calibration, the ten-step F1/2 threshold
@@ -151,7 +163,8 @@ files already tracked or deliberately added.
 
 ## Prepare neural-model resources locally
 
-From the protected work folder, install the model dependencies with
+Choose the PyTorch 2.10.0 build for your platform first. In a separate
+environment, install the model dependencies from the protected work folder with
 `python -m pip install -r "$SW/requirements-model.txt"` in a compatible environment.
 The paths below assume `ADDR_RESOURCES` points to `resources/` here.
 
@@ -176,8 +189,21 @@ access conditions. No external download is performed by the example scripts.
    columns including `name`, files `provinces.csv`, `cities.csv`, `areas.csv`,
    `streets.csv`, and `villages.csv`. Put the vector text file at
    `resources/embeddings/tencent-ailab-embedding-zh-d200-v0.2.0-s.txt`.
-5. Install `requirements-model.txt` (choose the appropriate PyTorch installation
-   for your machine). Prepare public rows for each corpus as
+
+   **Verify the Tencent word vectors.** The uncompressed text file for the
+   CADD teacher contains 2,000,000 vectors of 200 dimensions each. The local
+   copy used to check the embedding cache has 3,816,288,989 bytes. Its SHA-256
+   checksum is
+   `aa16aa25f2d8af2c58bb9134877b42d5f05eaa4bd0acc35521fd802456ae2d33`.
+
+   To compare your copy, run this command in the protected work folder with
+   Python 3.11 or later, before converting line endings or changing the encoding.
+
+   ```sh
+   python -c "import hashlib, os, pathlib; print(hashlib.file_digest((pathlib.Path(os.environ['ADDR_RESOURCES']) / 'embeddings/tencent-ailab-embedding-zh-d200-v0.2.0-s.txt').open('rb'), 'sha256').hexdigest())"
+   ```
+
+5. Prepare public rows for each corpus as
    `resources/GTBERT-Pointer-main/datasets_prepared_text_admin5/{CADD,GeoETA}/{train,dev,test}.json`
    and `labels.json`. Rows use `text`, inclusive `start_idx`/`end_idx` labels, and
    one `admin` integer per character. Administrative IDs are constructed from the
@@ -234,7 +260,8 @@ pool prediction windows. Resolve discrepancies before comparing systems.
 
 The teacher additionally needs your locally trained public CADD checkpoint at
 `resources/GTBERT-Pointer-main/result/maskfix_cadd_text_admin5_seed1234/model.full_dev_best.pth`.
-It is not bundled. Run `python "$SW/code/train_teacher.py" --seed 1234` after preparing
+Use `--checkpoint` with the parser to select a different local checkpoint.
+The weights are not bundled. Run `python "$SW/code/train_teacher.py" --seed 1234` after preparing
 the resources above. This launches the final teacher trainer with the runtime
 mask correction, 10 epochs, batch size 24, learning rate 1e-5, sequence length 128,
 and full-public-development-set checkpoint selection. The teacher's word
@@ -247,6 +274,18 @@ that a newly trained checkpoint will match the authors' teacher. To parse:
 ```sh
 python "$SW/code/parse_hotline_spans.py" --input "$SW/examples/fictional_work_orders.jsonl" --roads "$SW/examples/fictional_roads.json" --output teacher_predictions.jsonl --device cpu
 ```
+
+Use a new or empty `--out` directory for each run of `stepC_train.py`.
+For public-only M0 training, omit `--init`, `--pool` and `--payload`. Predicting
+on a pool requires both pool and payload. Every student run and every
+`--epochs 0` run requires existing weights via `--init`. Zero epochs performs
+no training. A positive `--smoke N` limits each public split to N rows and
+each epoch to at most two CPU steps. Development scores omitted during
+training appear as JSON `null`. Both teacher and student use zero weight decay.
+
+The study commands use `base` and `c2`. Other trainer arms need separate
+inputs. Leave the optional upstream administrative augmentation and
+invariance switches off. Their extensions are outside this distribution.
 
 The trainer takes `--payload local_payload.json` with:
 
@@ -277,7 +316,8 @@ teacher accepts the list as supplied. The matched utility drops shorter entries.
    these identifiers private.
 2. Run the two controls from the same M0 checkpoint using `--arm c2` for each.
    The `st` arm would generate labels from M0 itself, a separate control.
-3. Use C's default decoded predictions to compute the inference-lookup
+3. The commands below assume `eval400` is present. For separate queries see
+   [Agreement.md](Agreement.md). Use C's default decoded predictions to compute the inference-lookup
    baseline. Keep D's default predictions unchanged.
 
 ```sh
@@ -344,3 +384,5 @@ python "$SW/code/audit_pointer_label_offbyone.py" --data-root resources/GTBERT-P
 
 `--help` works without loading model libraries or data. Use the same preparation,
 tokenizer settings and maximum length when comparing encoding percentages.
+The historical audit preserves case by default. Use `--do-lower-case` for a
+separate check with the model tokenizer's lowercasing setting.

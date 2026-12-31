@@ -178,7 +178,7 @@ def main():
     provenance = build_provenance(args, job)
     expected = job.get("expected_sha256") or {}
     mismatched = {key: (expected[key], provenance.get(key)) for key in expected if provenance.get(key) != expected[key]}
-    with (run_dir / "provenance.json").open("w", encoding="utf-8", newline="\n") as stream:
+    with (run_dir / "provenance.json").open("x", encoding="utf-8", newline="\n") as stream:
         json.dump(
             {"job": job, "tokenizer": tokenizer_info, "sha256": provenance, "mismatched": mismatched,
              "torch": torch.__version__, "cuda": torch.version.cuda},
@@ -241,17 +241,18 @@ def main():
     warmup_steps = int(total_steps * args.warmup_proportion)
     param_optimizer = list(model.named_parameters())
     no_decay = ["bias", "gamma", "beta"]
+    # Keep the parameter order and the effective zero decay of Transformers 4.42.3.
     grouped = [
-        {"params": [p for n, p in param_optimizer if not any(nd in n for nd in no_decay)], "weight_decay_rate": 0.01},
-        {"params": [p for n, p in param_optimizer if any(nd in n for nd in no_decay)], "weight_decay_rate": 0.0},
+        {"params": [p for n, p in param_optimizer if not any(nd in n for nd in no_decay)]},
+        {"params": [p for n, p in param_optimizer if any(nd in n for nd in no_decay)]},
     ]
-    optimizer = AdamW(params=grouped, lr=args.learning_rate)
+    optimizer = AdamW(params=grouped, lr=args.learning_rate, weight_decay=0.0)
     scheduler = get_linear_schedule_with_warmup(optimizer, num_warmup_steps=warmup_steps, num_training_steps=total_steps)
     logger.info(f"schedule steps_per_epoch={steps_per_epoch} epochs={epochs} total_steps={total_steps} "
                 f"warmup_steps={warmup_steps} parameters={parameter_count} dev_rows_A={len(parts['A'])} dev_rows_B={len(parts['B'])}")
 
     metrics_path = run_dir / "epoch_metrics.jsonl"
-    with metrics_path.open("w", encoding="utf-8", newline="\n"):
+    with metrics_path.open("x", encoding="utf-8", newline="\n"):
         pass
     best = {"f1": -1.0}
     optimizer_steps = 0
@@ -277,7 +278,7 @@ def main():
         if dev_full is not None:
             record["dev_full"] = dev_full
         with metrics_path.open("a", encoding="utf-8", newline="\n") as stream:
-            stream.write(json.dumps(record) + "\n")
+            stream.write(json.dumps(record, allow_nan=False) + "\n")
         logger.info(f"epoch {epoch}/{epochs} steps={optimizer_steps} loss={train_loss:.5f} "
                     f"devA_f1={dev_a['f1']:.5f} devB_f1={dev_b['f1']:.5f} "
                     f"selection_f1={selection_score['f1']:.5f} peak_mem={record['peak_gpu_memory_gib']:.2f}GiB")
@@ -301,8 +302,8 @@ def main():
         "head_variant": head_variant or "efficient_global_pointer", "interaction_rank": interaction_rank,
         "lexicon_init": lexicon_init, "lexicon_cache_sha256": lexicon_sha,
     }
-    with (run_dir / "run_summary.json").open("w", encoding="utf-8", newline="\n") as stream:
-        json.dump(summary, stream, indent=1)
+    with (run_dir / "run_summary.json").open("x", encoding="utf-8", newline="\n") as stream:
+        json.dump(summary, stream, indent=1, allow_nan=False)
         stream.write("\n")
     logger.info(f"best {checkpoint_selection} epoch={summary['best_epoch']} f1={best.get('f1'):.5f}")
     logger.info("End Training")
