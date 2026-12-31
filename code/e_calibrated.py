@@ -36,7 +36,7 @@ def platt(x, y, lam=1e-3):
     return w
 
 def fit(scores, cal_items):
-    """Per type group (a, b) on the calibration texts (default: the earlier 100): candidate spans with score > -3,
+    """Per type group (a, b) on the calibration texts (default: the earlier 100): candidates filtered above -3 before score rounding,
     label = exact gold match."""
     xs, ys = {}, {}
     for it in cal_items:
@@ -71,7 +71,8 @@ def fixed_point(scores, cal, cal_items):
         if abs(f / 2 - tau) < 1e-4:
             break
         tau = f / 2
-    return tau, trace
+    # Round only once for decoding, as in the consensus evaluation.
+    return round(float(tau), 4), trace
 
 
 def load_items(path):

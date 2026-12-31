@@ -31,9 +31,12 @@ to 33.3333 points.
 
 Switch to the protected work folder and set `SW` and `ADDR_RESOURCES` as
 shown in [README.md](README.md). Keep a row for each evaluation key,
-including empty predictions. The matched analyses keep scores strictly
+including empty predictions. The matched analyses for M0 and the students keep scores strictly
 above zero after rounding to four decimal places. A positive raw score
-that rounds to zero is excluded. Choose one of the following routes.
+that rounds to zero is excluded. The training diagnostics listed in
+[README.md](README.md#calibration-and-evaluation-schema) use raw scores.
+The source parser MA also uses raw scores. Choose one of the following
+routes for M0 and the students.
 
 **Queries included during training.** If `local_payload.json` contained
 the evaluation set in `eval400`, decode the stored scores. The example
@@ -67,6 +70,10 @@ agreement, pass identical predictions under each training seed. Use
 `agreement`. The reported difference is the target minus the comparator.
 
 ## Prepare local counts
+
+These file-based examples assume permission to store the inputs. See the
+[storage notes](README.md#where-to-run-the-remaining-commands). For retention
+alone, omit the text and use the subset calculation below.
 
 Create `annotated.json`, a JSON array with one row per evaluation text.
 Map the annotations to the eleven types in `annot_common.py`. Merge adjacent
@@ -174,6 +181,27 @@ training texts. The inputs do not identify pronunciation or transcription
 errors. Keep the derived count files within the authorized environment.
 
 ## Retention, candidate errors and double annotation
+
+For retention alone, supply one reference subset at a time. The reference is
+a JSON array such as `[{"item":"x","gold":[["road",0,3]]}]`. The prediction
+maps may cover additional items. For each requested item include all runs,
+using an empty array if no spans were found. Use the same M0 predictions
+for every student and both references.
+
+```sh
+python "$SW/code/road_retention.py" subset.json --original base_answers/predictions.json --pred 1234 A1234.json --pred 2025 A2025.json --pred 42 A42.json
+```
+
+Repeat for each student on the consensus subset, then for each available
+student on the remaining subset and the full set under each reference.
+A road must match the item, type and both endpoints. For each run divide
+the number still correct by the number M0 got right. Report the mean of
+these percentages, rounding only at the end. For the full set, pool counts
+before dividing. An empty denominator is undefined. The command reports
+aggregate counts and rates only. Run `python tests/test_retention.py` from
+the software root for a fictional example.
+
+To compare candidate errors you also need the text and the road list.
 
 Use the same evaluation keys throughout. The following command counts
 correct roads retained from M0, correct roads lost or gained, and agreement
@@ -346,6 +374,9 @@ For S7, put the 100 calibration texts and a disjoint evaluation set in the
 Each evaluation `key` corresponds to an `item` in `annotated.json`. Repeat
 the first two commands for seeds 2025 and 42 with their own all-list
 checkpoints and new outputs. Keep weights fixed during calibration.
+For S7, use the stored four-decimal scores. The loop tests convergence before
+updating the threshold and keeps full precision between steps. It returns
+the final threshold rounded to four decimals for consensus decoding.
 Use only evaluation texts for `queries.jsonl` (one `id` and `text` per line).
 The fixed teacher here uses the source parser **with** the municipal list.
 The empty-list predictions in `source_eval.jsonl` serve a different comparison.

@@ -18,8 +18,8 @@
     },
     {
       "path": "Analysis.md",
-      "sha256": "7f016a6a84510e60bb74adf1cc047efed9e5d5fba8e176006e581a63e333c847",
-      "bytes": 22155
+      "sha256": "7db97a94028865384009f841dc829c41bebadffc21eab8153eecf3114bd7e886",
+      "bytes": 23918
     },
     {
       "path": "LICENSE",
@@ -28,8 +28,8 @@
     },
     {
       "path": "README.md",
-      "sha256": "67ba5451d6713b05cfbd640b2aab01584d5b7dad45dc17f5924a2f22ac67f5cc",
-      "bytes": 23338
+      "sha256": "21f2e6a23f0d4c2acd0a6e4d068f286feb6ee6a135219ce5555427d76b0b33f8",
+      "bytes": 24277
     },
     {
       "path": "THIRD_PARTY_NOTICES.md",
@@ -98,8 +98,8 @@
     },
     {
       "path": "code/e_calibrated.py",
-      "sha256": "cfff16dd4cb5435aecb9c2a4f5012adb61bdcaab7b636f2d0094f647d0533d63",
-      "bytes": 6059
+      "sha256": "3312d7a8e6df6408fed198ce71e8b73e7d8df3d91500b327607ea5833a08f97d",
+      "bytes": 6163
     },
     {
       "path": "code/evaluate.py",
@@ -177,6 +177,11 @@
       "bytes": 2107
     },
     {
+      "path": "code/road_retention.py",
+      "sha256": "d0c1d570341497b92c516ef9627c6df56a33f93902ceff10e767bb93748d1252",
+      "bytes": 2264
+    },
+    {
       "path": "code/runtime_resources.py",
       "sha256": "4706faa4fbe11a8e0c9bb4169bc927a163e249fe02598c2bd0a2231a2d3f7491",
       "bytes": 1538
@@ -213,8 +218,8 @@
     },
     {
       "path": "code/stepC_train.py",
-      "sha256": "7a5fda8fe8035c87d01e09d2f1e8da3fc75e05542d823eb5ac5f7aace07f326c",
-      "bytes": 24480
+      "sha256": "854a92394ff2fe3546fc123d8bd7bb45086d6043b80ae098ca4d1e0299be08fa",
+      "bytes": 24569
     },
     {
       "path": "code/teacher_train_core.py",
@@ -303,8 +308,8 @@
     },
     {
       "path": "protocol/English_guide.md",
-      "sha256": "ae8798c43906c59432b50defe3294a42839b3794661197b0c38d632e6b939202",
-      "bytes": 2031
+      "sha256": "35e1fddbfd60ebdc9818a6d6b3aee3c7feab0c33941d9d549f8c77cb5d33d290",
+      "bytes": 2389
     },
     {
       "path": "protocol/PROTOCOL_at_69afba0.md",
@@ -357,9 +362,19 @@
       "bytes": 7381
     },
     {
+      "path": "tests/test_precision.py",
+      "sha256": "9f918e321fa251a8ab7f0c6551324e7370a77e2219fd256ac717996de5eec92e",
+      "bytes": 3550
+    },
+    {
       "path": "tests/test_release.py",
       "sha256": "a8e658533d579e52082c19ec6060515cbc03cf3a5f75b366cc8baa19b331c8e3",
       "bytes": 3739
+    },
+    {
+      "path": "tests/test_retention.py",
+      "sha256": "af95c16623ca74ac65b1ffbab18843db9cdbff0cf295396e7e3024b505c64589",
+      "bytes": 2194
     },
     {
       "path": "tests/test_score_control.py",
@@ -372,5 +387,5 @@
       "bytes": 1279
     }
   ],
-  "version": "1.0.3"
+  "version": "1.0.4"
 }

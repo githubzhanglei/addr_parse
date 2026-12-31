@@ -26,6 +26,14 @@ text resamples per seed, using random seeds 20261020 plus the seed index.
 The original file gives the checks against earlier development results, the
 expected handling of discrepancies, the overlap checks and the data restrictions.
 
+## Handling the evaluation inputs
+
+For the consensus evaluation, workers read queries into memory from a
+controlled source. Scoring used keyed labels, offsets and predictions.
+The file-based interfaces in this release describe portable examples for
+authorized environments. They do not require exporting the original work
+orders. Check storage permissions before using any text-bearing input.
+
 ## Subsequent analyses
 
 The original protocol specifies the student trained on directory-completed

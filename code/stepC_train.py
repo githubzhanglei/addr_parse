@@ -252,6 +252,7 @@ def eval_public():
 
 
 def eval_hotline():
+    """Raw-score diagnostics only. Use archived scores for matched evaluation."""
     dev = payload["dev"]
     raw, n_skip = predict_windows([x["text"] for x in dev])
     preds = [to_annotation(r, IDENT) for r in raw]
@@ -357,7 +358,7 @@ def cycle(loader):
 
 
 def predict_eval400(tag):
-    """Export predictions when the payload includes evaluation texts."""
+    """Write raw-score diagnostics and, for scored arms, rounded candidates."""
     ev = payload.get("eval400")
     if ev:
         scored = a.arm in ("c2", "soft", "base")  # keep scores down to -3 for the F1-optimal threshold

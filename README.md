@@ -9,9 +9,9 @@ Training this student requires labeled public addresses, unlabeled local texts
 and the local road list. Inference uses one trained student and public resources.
 See [Agreement.md](Agreement.md) for the main method and controls.
 
-## Software release 1.0.3
+## Software release 1.0.4
 
-[Download the paper version](https://github.com/githubzhanglei/addr_parse/releases/tag/v1.0.3).
+[Download the paper version](https://github.com/githubzhanglei/addr_parse/releases/tag/v1.0.4).
 The release includes the training and evaluation scripts, the original evaluation
 plan and its [English guide](protocol/English_guide.md). The file
 `release_manifest.json` lists checksums for the distributed files.
@@ -22,9 +22,9 @@ records, the local road list and separately obtained model resources. We exclude
 the municipal inputs, per-record study outputs and trained weights from this release.
 Keep real inputs and intermediate results outside the repository.
 [Analysis.md](Analysis.md#guide-to-the-study-tables) maps the scripts to Tables S1–S7.
-Version 1.0.3 adds a complete offline example, four road name counts and
-direct scoring of teacher JSONL files. It also checks model inputs and
-checkpoint paths before running.
+Version 1.0.4 adds a text-free road retention calculation and tests for
+score precision. It also aligns the final calibration threshold with the
+four-decimal value used for the consensus evaluation.
 
 ## Run the offline example
 
@@ -35,6 +35,8 @@ python -m venv .venv
 # Activate .venv using your operating system's command.
 python -m pip install -r requirements.txt
 python code/demo_pipeline.py
+python tests/test_retention.py
+python tests/test_precision.py
 python tests/test_surface_stats.py
 python tests/test_evaluation_inputs.py
 python tests/test_model_guards.py
@@ -101,6 +103,13 @@ false positive and the missed full span as a false negative. These invented
 scores illustrate label selection. They do not measure a trained student's accuracy.
 
 ## Where to run the remaining commands
+
+The study read restricted consensus queries from controlled storage into
+memory. The file examples here illustrate the input formats. Use files such
+as `local_payload.json`, `queries.json` and `annotated.json` with text only
+where storage is authorized. Otherwise use fictional data or supply inputs
+in memory in an approved environment. Offsets and keys can still be sensitive.
+For road retention only, `road_retention.py` needs no text or road list.
 
 Use a separate, access-controlled **local** work folder outside the software
 tree, version control and cloud synchronization. The shell examples below and
@@ -343,16 +352,24 @@ generation require separate inputs or scripts.
 ## Calibration and evaluation schema
 
 Scores are a JSON object keyed by an arbitrary local text key, each value a list
-of `[type, start, end, raw_score]` candidates. The original scoring path retains
+of `[type, start, end, stored_score]` candidates. The original scoring path retains
 candidates strictly above -3 before rounding stored scores to four decimals.
 Supply prefiltered candidates to the calibration script. Do not reapply the
 filter to exported scores, since a retained candidate may round to -3.
-The trainer also exports predictions using the raw zero threshold at full precision.
-For the matched comparisons use decode_archive.py on the stored scores. Calibration/evaluation files are arrays of
+For M0 and the students, `--infer` writes `predictions.json` by testing the
+stored scores strictly above zero. Use `--export-scores` with it to retain
+the score archive. Alternatively, run `decode_archive.py` on stored scores.
+The trainer's `devpred_*`, `eval400pred_*` and `hotline_dev` diagnostics use
+unrounded scores. Do not substitute them for the matched evaluation.
+The separate source parser (MA) uses a strict unrounded zero cutoff.
+
+Calibration/evaluation files are arrays of
 `{"key":"example-key","gold":[["road",0,3]]}`. Use disjoint calibration and
 evaluation keys. The groups are POI, road, community/road number, and all other
 types. A group absent from calibration produces no calibrated predictions.
-The threshold iteration is capped at ten steps, matching the original method;
+The calibration loop keeps full precision for up to ten steps, then rounds
+the final threshold to four decimals for decoding. A probability must
+strictly exceed this threshold. For each run,
 the output includes its trace. It is a data-dependent procedure, and convergence
 on arbitrary inputs is not guaranteed.
 
